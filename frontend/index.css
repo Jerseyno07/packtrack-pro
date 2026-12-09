@@ -1,3 +1,39 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Dark mode: remap the small set of light-surface/text utility classes used
+   across all pages, rather than adding dark: variants to every element. */
+html.dark { color-scheme: dark; }
+html.dark body { background-color: #0f172a; }
+
+html.dark .bg-white { background-color: #1e293b; }
+html.dark .bg-slate-50 { background-color: #0f172a; }
+html.dark .bg-slate-100 { background-color: #1e293b; }
+html.dark .bg-slate-200 { background-color: #334155; }
+html.dark .bg-slate-800 { background-color: #1e293b; }
+html.dark .bg-slate-900 { background-color: #020617; }
+html.dark .bg-blue-50 { background-color: #1e3a5f; }
+html.dark .bg-red-50 { background-color: #4c1d1d; }
+html.dark .bg-red-100 { background-color: #5c2222; }
+html.dark .bg-green-50 { background-color: #14321f; }
+html.dark .bg-green-100 { background-color: #1b3f28; }
+html.dark .bg-amber-50 { background-color: #42310f; }
+html.dark .bg-amber-100 { background-color: #4f3a12; }
+html.dark .bg-emerald-50 { background-color: #14321f; }
+html.dark .bg-blue-100 { background-color: #1e3a5f; }
+
+html.dark .text-slate-900 { color: #f1f5f9; }
+html.dark .text-slate-800 { color: #e2e8f0; }
+html.dark .text-slate-700 { color: #cbd5e1; }
+html.dark .text-slate-600 { color: #94a3b8; }
+html.dark .text-slate-500 { color: #94a3b8; }
+html.dark .text-slate-400 { color: #64748b; }
+html.dark .text-slate-300 { color: #cbd5e1; }
+
+html.dark .border-slate-100 { border-color: #334155; }
+html.dark .border-slate-200 { border-color: #334155; }
+html.dark .border-slate-300 { border-color: #475569; }
+
+/* Inputs/selects don't carry explicit bg classes everywhere; cover the default. */
+html.dark input, html.dark select, html.dark textarea { background-color: #1e293b; color: #f1f5f9; }

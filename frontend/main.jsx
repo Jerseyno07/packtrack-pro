@@ -9,6 +9,7 @@ import ReceiptApp from './receipt-app.jsx';
 import ProcApp from './proc-app.jsx';
 import PMConfigApp from './pmconfig-app.jsx';
 import MaintenanceScreen from './MaintenanceScreen.jsx';
+import ThemeToggle from './ThemeToggle.jsx';
 
 Sentry.init({
   dsn: import.meta.env.VITE_SENTRY_DSN,
@@ -21,6 +22,7 @@ const MAINTENANCE_MODE = false;
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
+    <ThemeToggle />
     {MAINTENANCE_MODE ? <MaintenanceScreen /> : (
       <BrowserRouter>
         <Routes>
