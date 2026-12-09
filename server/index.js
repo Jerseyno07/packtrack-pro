@@ -2589,6 +2589,110 @@ app.get('/api/v1/admin/overview', authenticate, requireRole('ADMIN'), asyncHandl
   });
 }));
 
+// ── Admin Dashboard — multi-city overview ──────────────────────────────────
+// A facility "belongs to" a PM store under the same same-city-or-Bangalore-
+// fallback rule as isFacilityInPmStoreScope (server/index.js:323), computed
+// here in JS against the small, in-memory warehouse list — these grids are
+// a few dozen rows at most, so this is far simpler than reproducing that
+// rule as a correlated subquery for every grouping below.
+app.get('/api/v1/admin/dashboard-overview', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
+  const [warehousesRes, posRes, indentsRes, lowStockRes, consumptionRes, auditRes] = await Promise.all([
+    pool.query(`SELECT id, code, name, city, warehouse_type FROM warehouses WHERE is_active ORDER BY city, name`),
+    pool.query(`SELECT pm_store_warehouse_id, status FROM purchase_orders WHERE status IN ('OPEN', 'PARTIALLY_RECEIVED')`),
+    pool.query(`SELECT warehouse_id, (requested_qty - issued_qty) AS pending_qty FROM indent_lines WHERE status IN ('PENDING', 'PARTIALLY_ISSUED')`),
+    pool.query(`SELECT * FROM v_low_stock_alerts ORDER BY warehouse_name, material_code`),
+    pool.query(`SELECT id, run_date, status, facility_filter, started_at, completed_at, last_error FROM consumption_runs WHERE started_at >= now() - interval '3 days' ORDER BY started_at DESC`),
+    pool.query(`SELECT al.id, al.action, al.entity_table, al.created_at, u.email AS user_email
+                FROM audit_log al LEFT JOIN users u ON u.id = al.user_id
+                ORDER BY al.created_at DESC LIMIT 15`),
+  ]);
+
+  const warehouses = warehousesRes.rows;
+  const pmStores = warehouses.filter((w) => w.warehouse_type === 'PM_STORE');
+  const facilities = warehouses.filter((w) => w.warehouse_type !== 'PM_STORE');
+  const pmCities = pmStores.map((w) => w.city);
+  const bangalorePmStore = pmStores.find((w) => w.city === 'Bangalore');
+
+  function pmStoreForFacility(facility) {
+    const sameCity = pmStores.find((p) => p.city === facility.city);
+    if (sameCity) return sameCity;
+    if (bangalorePmStore && !pmCities.includes(facility.city)) return bangalorePmStore;
+    return null;
+  }
+
+  const facilitiesByPmStore = new Map(pmStores.map((p) => [p.id, []]));
+  for (const f of facilities) {
+    const owner = pmStoreForFacility(f);
+    if (owner) facilitiesByPmStore.get(owner.id).push(f);
+  }
+
+  const byWarehouseId = new Map(warehouses.map((w) => [w.id, w]));
+  const pendingByWarehouse = new Map();
+  for (const row of indentsRes.rows) {
+    pendingByWarehouse.set(row.warehouse_id, (pendingByWarehouse.get(row.warehouse_id) || 0) + Number(row.pending_qty));
+  }
+  const openPosByPmStore = new Map();
+  for (const row of posRes.rows) {
+    openPosByPmStore.set(row.pm_store_warehouse_id, (openPosByPmStore.get(row.pm_store_warehouse_id) || 0) + 1);
+  }
+  const lowStockByWarehouse = new Map();
+  for (const row of lowStockRes.rows) {
+    lowStockByWarehouse.set(row.warehouse_id, (lowStockByWarehouse.get(row.warehouse_id) || 0) + 1);
+  }
+
+  // consumption_runs.facility_filter is a comma-separated list of warehouse
+  // codes (see consumptionScraper.js) — map each run to the PM store(s) that
+  // own those facilities' codes, to report "last run" / failures per city.
+  const codeToWarehouse = new Map(warehouses.map((w) => [w.code, w]));
+  function pmStoresForRun(run) {
+    const codes = (run.facility_filter || '').split(',').map((c) => c.trim()).filter(Boolean);
+    const owners = new Set();
+    for (const code of codes) {
+      const wh = codeToWarehouse.get(code);
+      if (!wh) continue;
+      const owner = wh.warehouse_type === 'PM_STORE' ? wh : pmStoreForFacility(wh);
+      if (owner) owners.add(owner.id);
+    }
+    return owners;
+  }
+  const lastRunByPmStore = new Map();
+  const failedRunsByPmStore = new Map(pmStores.map((p) => [p.id, []]));
+  for (const run of consumptionRes.rows) {
+    for (const pmId of pmStoresForRun(run)) {
+      if (!lastRunByPmStore.has(pmId)) lastRunByPmStore.set(pmId, run); // rows are DESC by started_at
+      if (run.status === 'FAILED') failedRunsByPmStore.get(pmId).push(run);
+    }
+  }
+
+  const pmStoreCards = pmStores.map((p) => ({
+    warehouse_id: p.id, code: p.code, name: p.name, city: p.city,
+    facilities_served: facilitiesByPmStore.get(p.id).length,
+    pending_indents_qty: facilitiesByPmStore.get(p.id).reduce((sum, f) => sum + (pendingByWarehouse.get(f.id) || 0), 0),
+    open_pos: openPosByPmStore.get(p.id) || 0,
+    low_stock_count: lowStockByWarehouse.get(p.id) || 0,
+    last_consumption_run: lastRunByPmStore.get(p.id) || null,
+    failed_runs_last_3_days: failedRunsByPmStore.get(p.id).length,
+  }));
+
+  const cities = [...new Set(warehouses.map((w) => w.city))];
+
+  res.json({
+    kpis: {
+      cities_count: cities.length,
+      pm_stores_count: pmStores.length,
+      facilities_count: facilities.length,
+      open_pos_count: posRes.rows.length,
+      pending_indent_lines_count: indentsRes.rows.length,
+      low_stock_count: lowStockRes.rows.length,
+      consumption_failures_last_3_days: consumptionRes.rows.filter((r) => r.status === 'FAILED').length,
+    },
+    pm_store_cards: pmStoreCards,
+    low_stock_alerts: lowStockRes.rows.map((r) => ({ ...r, city: byWarehouseId.get(r.warehouse_id)?.city || null })),
+    consumption_failures: consumptionRes.rows.filter((r) => r.status === 'FAILED'),
+    recent_activity: auditRes.rows,
+  });
+}));
+
 // MODULE 6: PM STORE EXEC DASHBOARD — read-only aggregates
 // ═══════════════════════════════════════════════════════════════════════════
 

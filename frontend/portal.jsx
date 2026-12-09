@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useCallback, useRef, Fragment } from 'react';
-import { Upload, FileSpreadsheet, Package, AlertTriangle, CheckCircle2, Clock, TrendingUp, LogOut, ChevronRight, Truck, Box, Calendar, Download, Shield, RefreshCw, X, Zap, Users, BookOpen, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
+import { Upload, FileSpreadsheet, Package, AlertTriangle, CheckCircle2, Clock, TrendingUp, LogOut, ChevronRight, Truck, Box, Calendar, Download, Shield, RefreshCw, X, Zap, Users, BookOpen, ArrowDownCircle, ArrowUpCircle, MapPin, Building2, XCircle } from 'lucide-react';
 import TourOverlay from './TourOverlay.jsx';
 import DicePendingSection from './DicePendingSection.jsx';
 
@@ -38,6 +38,182 @@ function StatCard({ icon: Icon, label, value, sub, tone }) {
         <div className="text-xs text-slate-500 font-medium">{label}</div>
         <div className="text-xl font-bold text-slate-900">{value}</div>
         {sub && <div className="text-xs text-slate-400">{sub}</div>}
+      </div>
+    </div>
+  );
+}
+
+// ── ADMIN DASHBOARD — multi-city overview ───────────────────────────────────
+function fmtRunStatus(run) {
+  if (!run) return { label: 'No run yet', tone: 'text-slate-400' };
+  if (run.status === 'FAILED') return { label: `Failed — ${run.last_error || 'error'}`, tone: 'text-red-600' };
+  const when = run.completed_at ? new Date(run.completed_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+  return { label: `${run.status} · ${when}`, tone: run.status === 'PENDING_REVIEW' || run.status === 'ACCEPTED' ? 'text-green-600' : 'text-slate-500' };
+}
+
+function AdminDashboard({ dashboard, loading, error, onRefresh, setTab }) {
+  if (loading) return (
+    <div className="flex items-center justify-center py-16 text-slate-400 gap-2">
+      <RefreshCw size={18} className="animate-spin" /> Loading dashboard…
+    </div>
+  );
+  if (error) return (
+    <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 rounded-xl px-4 py-3">
+      <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" /> {error}
+    </div>
+  );
+  if (!dashboard) return null;
+
+  const { kpis, pm_store_cards, low_stock_alerts, consumption_failures, recent_activity } = dashboard;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
+        <p className="text-sm text-slate-500">Across {kpis.cities_count} cities · {kpis.pm_stores_count} PM Stores · {kpis.facilities_count} facilities</p>
+        <button onClick={onRefresh} className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700">
+          <RefreshCw size={15} /> Refresh
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <StatCard icon={Building2} label="Facilities" value={kpis.facilities_count} sub={`${kpis.pm_stores_count} PM Stores`} tone="blue" />
+        <StatCard icon={MapPin} label="Cities" value={kpis.cities_count} tone="blue" />
+        <StatCard icon={Truck} label="Open POs" value={kpis.open_pos_count} tone="green" />
+        <StatCard icon={Box} label="Pending Indent Lines" value={kpis.pending_indent_lines_count} tone="amber" />
+        <StatCard icon={AlertTriangle} label="Low Stock Alerts" value={kpis.low_stock_count} tone="red" />
+        <StatCard icon={XCircle} label="Consumption Failures (3d)" value={kpis.consumption_failures_last_3_days} sub="asgard/Redash" tone={kpis.consumption_failures_last_3_days > 0 ? 'red' : 'green'} />
+      </div>
+
+      {kpis.consumption_failures_last_3_days > 0 && (
+        <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
+          <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
+          <div>
+            <span className="font-medium">Consumption scraper has failed {kpis.consumption_failures_last_3_days} time(s) in the last 3 days.</span> Stock figures may be stale. See details below.
+          </div>
+        </div>
+      )}
+
+      <div>
+        <h3 className="text-sm font-bold text-slate-900 mb-2">PM Stores by City</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {pm_store_cards.map((p) => {
+            const runStatus = fmtRunStatus(p.last_consumption_run);
+            return (
+              <div key={p.warehouse_id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-semibold text-slate-900 text-sm">{p.city}</div>
+                    <div className="text-xs text-slate-400">{p.name} · {p.code}</div>
+                  </div>
+                  {p.failed_runs_last_3_days > 0 && (
+                    <span className="flex items-center gap-1 text-xs font-medium text-red-600 bg-red-50 px-2 py-1 rounded-full">
+                      <AlertTriangle size={12} /> {p.failed_runs_last_3_days}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="bg-slate-50 rounded-lg px-2.5 py-2">
+                    <div className="text-slate-400">Facilities Served</div>
+                    <div className="font-semibold text-slate-800 text-sm">{p.facilities_served}</div>
+                  </div>
+                  <div className="bg-slate-50 rounded-lg px-2.5 py-2">
+                    <div className="text-slate-400">Open POs</div>
+                    <div className="font-semibold text-slate-800 text-sm">{p.open_pos}</div>
+                  </div>
+                  <div className="bg-slate-50 rounded-lg px-2.5 py-2">
+                    <div className="text-slate-400">Pending Indent Qty</div>
+                    <div className="font-semibold text-slate-800 text-sm">{p.pending_indents_qty}</div>
+                  </div>
+                  <div className={`rounded-lg px-2.5 py-2 ${p.low_stock_count > 0 ? 'bg-red-50' : 'bg-slate-50'}`}>
+                    <div className="text-slate-400">Low Stock</div>
+                    <div className={`font-semibold text-sm ${p.low_stock_count > 0 ? 'text-red-600' : 'text-slate-800'}`}>{p.low_stock_count}</div>
+                  </div>
+                </div>
+                <div className={`text-xs flex items-center gap-1.5 ${runStatus.tone}`}>
+                  <Clock size={12} className="flex-shrink-0" /> {runStatus.label}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {consumption_failures.length > 0 && (
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 mb-2">Consumption Run Failures (last 3 days)</h3>
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 text-slate-500 text-xs">
+                <tr><th className="text-left px-4 py-2.5">Run Date</th><th className="text-left px-4 py-2.5">Facilities</th><th className="text-left px-4 py-2.5">Error</th><th className="text-left px-4 py-2.5">When</th></tr>
+              </thead>
+              <tbody>
+                {consumption_failures.map((r) => (
+                  <tr key={r.id} className="border-t border-slate-100">
+                    <td className="px-4 py-2.5">{String(r.run_date).slice(0, 10)}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs max-w-[220px] truncate" title={r.facility_filter}>{r.facility_filter}</td>
+                    <td className="px-4 py-2.5 text-red-600 max-w-[260px] truncate" title={r.last_error}>{r.last_error}</td>
+                    <td className="px-4 py-2.5 text-slate-400">{new Date(r.started_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-sm font-bold text-slate-900">Low Stock Alerts</h3>
+            {low_stock_alerts.length > 0 && <button onClick={() => setTab('msl')} className="text-xs text-blue-600 hover:underline">Manage min stock levels</button>}
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden max-h-72 overflow-y-auto">
+            {low_stock_alerts.length === 0 ? (
+              <div className="px-4 py-6 text-center text-sm text-slate-400">No low-stock alerts</div>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-slate-500 text-xs sticky top-0">
+                  <tr><th className="text-left px-4 py-2">City</th><th className="text-left px-4 py-2">Facility</th><th className="text-left px-4 py-2">Material</th><th className="text-right px-4 py-2">On Hand</th><th className="text-right px-4 py-2">Min</th></tr>
+                </thead>
+                <tbody>
+                  {low_stock_alerts.map((a) => (
+                    <tr key={`${a.warehouse_id}-${a.material_id}`} className="border-t border-slate-100">
+                      <td className="px-4 py-2 text-slate-500">{a.city || '—'}</td>
+                      <td className="px-4 py-2 text-slate-700">{a.warehouse_name}</td>
+                      <td className="px-4 py-2"><span className="font-mono text-blue-700">{a.material_code}</span></td>
+                      <td className="px-4 py-2 text-right text-red-600 font-medium">{a.on_hand_qty}</td>
+                      <td className="px-4 py-2 text-right text-slate-400">{a.min_qty}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 mb-2">Recent Activity</h3>
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden max-h-72 overflow-y-auto">
+            {recent_activity.length === 0 ? (
+              <div className="px-4 py-6 text-center text-sm text-slate-400">No recent activity</div>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {recent_activity.map((a) => (
+                  <li key={a.id} className="px-4 py-2.5 text-sm flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-medium text-slate-700">{a.action}</span>
+                      <span className="text-slate-400"> · {a.entity_table || '—'}</span>
+                    </div>
+                    <div className="text-right flex-shrink-0">
+                      <div className="text-xs text-slate-400">{a.user_email || 'system'}</div>
+                      <div className="text-xs text-slate-300">{new Date(a.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -637,7 +813,11 @@ function AdminPanel({ token, tabOverride }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [tab, setTab] = useState('pos');
+  const [dashboard, setDashboard] = useState(null);
+  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState('');
+
+  const [tab, setTab] = useState('overview');
   const [poFilter, setPoFilter] = useState('active');
   const allPos = (overview?.purchase_orders ?? []).map((p) => ({ ...p, remaining_qty: p.remaining_qty ?? (p.po_qty - p.received_qty_cache) }));
   const pos = poFilter === 'active' ? allPos.filter(p => !TERMINAL_PO.includes(p.status)) : allPos;
@@ -812,6 +992,20 @@ function AdminPanel({ token, tabOverride }) {
       setError(e.message);
     } finally {
       setLoading(false);
+    }
+  }, [token]);
+
+  const fetchDashboard = useCallback(async () => {
+    setDashboardLoading(true); setDashboardError('');
+    try {
+      const res = await fetch(`${BASE_URL}/api/v1/admin/dashboard-overview`, { headers: hdrs });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error?.message || 'Failed to load dashboard');
+      setDashboard(data);
+    } catch (e) {
+      setDashboardError(e.message);
+    } finally {
+      setDashboardLoading(false);
     }
   }, [token]);
 
@@ -1231,6 +1425,7 @@ function AdminPanel({ token, tabOverride }) {
   }
 
   useEffect(() => { fetchOverview(); }, [fetchOverview]);
+  useEffect(() => { if (tab === 'overview') fetchDashboard(); }, [tab, fetchDashboard]);
   useEffect(() => { if (tab === 'audit') fetchAuditLog(1); }, [tab, fetchAuditLog]);
   useEffect(() => { if (tab === 'materials') { fetchMaterials(); fetchPriceHistory(); } }, [tab]);
   useEffect(() => { if (tab === 'consumption') { fetchConsumptionRuns(); fetchFacilityWarehouses(); } }, [tab, fetchConsumptionRuns]);
@@ -1308,6 +1503,7 @@ function AdminPanel({ token, tabOverride }) {
   }
 
   const TABS = [
+    { id: 'overview', label: 'Overview' },
     { id: 'pos', label: 'Purchase Orders' },
     { id: 'dicePending', label: 'DICE Pending' },
     { id: 'issues', label: 'Stock Issues' },
@@ -1363,6 +1559,10 @@ function AdminPanel({ token, tabOverride }) {
           </button>
         ))}
       </div>
+
+      {tab === 'overview' && (
+        <AdminDashboard dashboard={dashboard} loading={dashboardLoading} error={dashboardError} onRefresh={fetchDashboard} setTab={setTab} />
+      )}
 
       {tab === 'pos' && (
         <div className="space-y-3">
@@ -3396,7 +3596,8 @@ export default function App() {
             { target: 'po-upload-btn', title: 'Upload Purchase Orders', body: 'After filling the CSV, upload it here. A single po_no can span multiple rows — one row per material under the same PO number.' },
             { target: 'ledger-filter', title: 'Stock Ledger', body: 'View all stock movements for any facility — GRNs, dispatches, consumption, and adjustments. Select a facility and date range, then hit View. Use Export to download the results as CSV.', onEnter: () => setSection('ledger') },
             { target: 'downloads-section', title: 'Downloads', body: 'Every indent and PO file uploaded to the system is stored here. Click Download on any row to get a fresh pre-signed link — links expire after 1 hour.', onEnter: () => setSection('downloads') },
-            { target: 'admin-tabs', title: 'Admin Panel Tabs', body: 'The admin panel has 13 tabs: Purchase Orders, DICE Pending, Stock Issues, Transit Difference, Current Stock, Audit Log, Materials, SKU Master, Consumption Runs, Consumption History, Min Stock Levels, Users, and Facilities.', onEnter: () => { setSection('admin'); setAdminTabForTour('pos'); } },
+            { target: 'admin-tabs', title: 'Admin Panel Tabs', body: 'The admin panel has 14 tabs: Overview, Purchase Orders, DICE Pending, Stock Issues, Transit Difference, Current Stock, Audit Log, Materials, SKU Master, Consumption Runs, Consumption History, Min Stock Levels, Users, and Facilities.', onEnter: () => { setSection('admin'); setAdminTabForTour('overview'); } },
+            { target: null, title: 'Overview — Multi-City Dashboard', body: 'The landing tab now that there are multiple cities and PM Stores. Top row of KPIs across every city, one card per PM Store (facilities served, open POs, pending indent qty, low stock, last consumption run), a consumption-failure table when the scraper has been failing, low-stock alerts, and a recent-activity feed — all in one place instead of digging through individual tabs.', onEnter: () => setAdminTabForTour('overview') },
             { target: 'admin-refresh', title: 'Refresh', body: 'Re-fetches all data from the server without a full page reload. Use this after making changes in another session.' },
             { target: 'po-filter', title: 'Active / All Toggle', body: 'Active shows only open and partially received POs. Switch to All to include closed, cancelled, and force-completed POs too.', onEnter: () => setAdminTabForTour('pos') },
             { target: 'po-table', title: 'Purchase Orders Table', body: 'Each row is a PO line. The Cancel button withdraws an active PO; Reverse Force Complete (visible on force-completed POs) undoes an accidental close — both require a written reason.' },
