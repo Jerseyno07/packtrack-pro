@@ -84,16 +84,39 @@ async function postSlack(text) {
   }
 }
 
+// Post text to a specific channel via the bot token (city-wise reports — a
+// single incoming webhook can only ever post to one fixed channel, so
+// per-city routing has to go through chat.postMessage instead).
+async function postSlackToChannel(text, channelId) {
+  const token = process.env.SLACK_BOT_TOKEN;
+  if (!token) { console.warn('[slackReports] SLACK_BOT_TOKEN not set — cannot post to channel', channelId); return; }
+  for (const chunk of chunkText(text)) {
+    const res = await fetch('https://slack.com/api/chat.postMessage', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: channelId, text: chunk }),
+    }).then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
+    if (!res.ok) console.error(`[slackReports] chat.postMessage to ${channelId} failed:`, res.error);
+  }
+}
+
+// city → Slack channel_id, for cities with a channel configured (is_active, channel_id not null).
+async function getCityChannelMap() {
+  const { rows } = await pool.query(`SELECT city, channel_id FROM city_slack_channels WHERE is_active AND channel_id IS NOT NULL`);
+  return new Map(rows.map((r) => [r.city, r.channel_id]));
+}
+
 // Track which runIds have already had a Slack report sent this process lifetime.
 // Guards against double-send when both the nightly cron and the HTTP accept endpoint
 // would otherwise call sendDailyConsumption for the same run.
 const _reportedRunIds = new Set();
 
 // Send a report: if bot token available, upload CSV with text as initial_comment (one message).
-// If no bot token, fall back to webhook text-only post.
-async function sendReport(text, csvString, filename, title) {
+// If no bot token, fall back to webhook text-only post. channelIdOverride lets
+// city-wise reports target a specific city's channel instead of the default one.
+async function sendReport(text, csvString, filename, title, channelIdOverride = null) {
   const token = process.env.SLACK_BOT_TOKEN;
-  const channelId = process.env.SLACK_CHANNEL_ID;
+  const channelId = channelIdOverride || process.env.SLACK_CHANNEL_ID;
 
   if (!token || !channelId) {
     console.warn('[slackReports] SLACK_BOT_TOKEN or SLACK_CHANNEL_ID not set — posting text only via webhook');
@@ -581,12 +604,12 @@ async function sendCCBalanceVsAudit() {
   return postSlack(text);
 }
 
-// ── Report 4: PM Zero-Sum (loss/gain) — CS-001 ───────────────────────────────
-// Fires dynamically right when an audit for CS-001 is closed (called from
+// ── Report 4: PM Zero-Sum (loss/gain) — per PM Store ─────────────────────────
+// Fires dynamically right when any PM Store's audit is closed (called from
 // POST /api/v1/audits in server/index.js), not on a fixed schedule. The 9pm
 // cron below only sends the "audit not done" alert when no audit landed that day.
-
-const CS001_WAREHOUSE_ID = 1;
+// City-wise (2026-12-09): posts to that PM Store's own city channel instead of
+// the single default channel — was CS-001/Bangalore-only before this.
 
 // Track entry ids already reported this process lifetime, mirroring the
 // consumption-run dedup guard — guards double-send if ever called twice for the same entry.
@@ -599,11 +622,16 @@ async function sendPmZeroSumForEntry(entryId) {
   }
 
   const entryRes = await pool.query(
-    `SELECT id, warehouse_id, audit_ref, audit_date FROM audit_entries WHERE id = $1`,
+    `SELECT ae.id, ae.warehouse_id, ae.audit_ref, ae.audit_date, w.code AS warehouse_code, w.city
+     FROM audit_entries ae JOIN warehouses w ON w.id = ae.warehouse_id WHERE ae.id = $1`,
     [entryId]
   );
   const todayEntry = entryRes.rows[0];
   if (!todayEntry) throw new Error(`Audit entry ${entryId} not found`);
+
+  const channelMap = await getCityChannelMap();
+  const channelId = channelMap.get(todayEntry.city);
+  if (!channelId) { console.warn(`[slackReports] No Slack channel configured for city ${todayEntry.city} — skipping PM zero-sum report for entry ${entryId}`); return; }
 
   const todayIst = String(todayEntry.audit_date).slice(0, 10);
   const dateLabel = istDateLabel(new Date(todayEntry.audit_date));
@@ -653,7 +681,7 @@ async function sendPmZeroSumForEntry(entryId) {
   const windowLabel = windowStart ? `${String(windowStart).slice(0, 10)} → ${todayIst}` : `(first audit) → ${todayIst}`;
   const nonZero = lines.filter((l) => l.lossGain !== 0);
 
-  let text = `📒 *PM Zero-Sum — CS-001*  |  ${dateLabel}\nAudit window: ${windowLabel} · ${todayEntry.audit_ref}\n`;
+  let text = `📒 *PM Zero-Sum — ${todayEntry.warehouse_code}*  |  ${dateLabel}\nAudit window: ${windowLabel} · ${todayEntry.audit_ref}\n`;
   text += nonZero.length === 0
     ? `✅ All ${lines.length} PM codes balanced — no loss/gain.\n`
     : `⚠️ ${nonZero.length}/${lines.length} PM codes show loss/gain.\n`;
@@ -666,29 +694,41 @@ async function sendPmZeroSumForEntry(entryId) {
   }
 
   const dateSlug = todayIst.replace(/-/g, '');
-  await sendReport(text, csv, `pm-zero-sum-cs001-${dateSlug}.csv`, `PM Zero-Sum — CS-001 — ${dateLabel}`);
+  await sendReport(text, csv, `pm-zero-sum-${todayEntry.warehouse_code}-${dateSlug}.csv`, `PM Zero-Sum — ${todayEntry.warehouse_code} — ${dateLabel}`, channelId);
   _reportedAuditEntryIds.add(entryId);
 }
 
 // ── Report 4b: Audit-not-done alert (21:00 IST) ──────────────────────────────
 // The zero-sum report itself now fires dynamically (see sendPmZeroSumForEntry,
 // called from POST /api/v1/audits) — this cron only covers the "nothing happened" case.
+// City-wise (2026-12-09): loops every PM Store, not just CS-001/Bangalore, and
+// posts each to that PM Store's own city channel (city_slack_channels).
 
 async function sendAuditNotDoneAlertIfMissing() {
   const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   const dateLabel = istDateLabel();
 
-  const todayAudit = await pool.query(
-    `SELECT id FROM audit_entries WHERE warehouse_id = $1 AND audit_date::text = $2 LIMIT 1`,
-    [CS001_WAREHOUSE_ID, todayIst]
-  );
+  const pmStores = await pool.query(`SELECT id, code, name, city FROM warehouses WHERE warehouse_type = 'PM_STORE' AND is_active`);
+  const channelMap = await getCityChannelMap();
 
-  if (todayAudit.rows.length === 0) {
-    return postSlack(`⚠️ *PM Audit — CS-001*  |  ${dateLabel}\n*Audit not done today.* Zero-sum report will fire as soon as today's audit is logged.`);
+  for (const pm of pmStores.rows) {
+    const channelId = channelMap.get(pm.city);
+    if (!channelId) { console.warn(`[slackReports] No Slack channel configured for city ${pm.city} — skipping audit-not-done check for ${pm.code}`); continue; }
+
+    const todayAudit = await pool.query(
+      `SELECT id FROM audit_entries WHERE warehouse_id = $1 AND audit_date::text = $2 LIMIT 1`,
+      [pm.id, todayIst]
+    );
+    if (todayAudit.rows.length === 0) {
+      await postSlackToChannel(`⚠️ *PM Audit — ${pm.code}*  |  ${dateLabel}\n*Audit not done today.* Zero-sum report will fire as soon as today's audit is logged.`, channelId);
+    }
   }
 }
 
 // ── Report 5: CC/FC Inventory vs Prior-Week Avg Consumption (21:10 IST) ─────
+// City-wise (2026-12-09): was BLR_FACILITIES-only; now groups every active
+// CC/FC facility by its own city and sends each city's report to that city's
+// channel, skipping cities with no channel configured.
 
 async function sendInventoryVsAvgConsumption() {
   const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -707,7 +747,7 @@ async function sendInventoryVsAvgConsumption() {
 
   const { rows } = await pool.query(`
     SELECT
-      w.name AS warehouse_name, w.code AS warehouse_code,
+      w.city, w.name AS warehouse_name, w.code AS warehouse_code,
       m.code AS material_code, m.unit, m.meters_per_unit, m.stickers_per_roll,
       COALESCE(cs.on_hand_qty, 0) AS today_inventory,
       COALESCE(cons.total_consumed, 0) AS week_consumed
@@ -717,45 +757,56 @@ async function sendInventoryVsAvgConsumption() {
     LEFT JOIN (
       SELECT warehouse_id, material_id, SUM(-qty_delta) AS total_consumed
       FROM stock_ledger
-      WHERE movement_type = 'CONSUMPTION' AND movement_date BETWEEN $2 AND $3
+      WHERE movement_type = 'CONSUMPTION' AND movement_date BETWEEN $1 AND $2
       GROUP BY warehouse_id, material_id
     ) cons ON cons.warehouse_id = w.id AND cons.material_id = m.id
-    WHERE w.code = ANY($1) AND m.is_active = true
+    WHERE w.warehouse_type IN ('CC','FC') AND w.is_active AND m.is_active = true
       AND (cs.on_hand_qty IS NOT NULL OR cons.total_consumed IS NOT NULL)
-    ORDER BY w.name, m.code
-  `, [BLR_FACILITIES, rangeStartStr, rangeEndStr]);
+    ORDER BY w.city, w.name, m.code
+  `, [rangeStartStr, rangeEndStr]);
 
-  if (rows.length === 0) {
-    return postSlack(`📊 *CC/FC Inventory vs Avg Consumption*  |  ${dateLabel}\n_No data found._`);
-  }
+  if (rows.length === 0) return;
 
-  const byWh = new Map();
+  const channelMap = await getCityChannelMap();
+  const byCity = new Map();
   for (const r of rows) {
-    const key = r.warehouse_code;
-    if (!byWh.has(key)) byWh.set(key, { name: r.warehouse_name, code: r.warehouse_code, lines: [] });
-    const avgConsumption = Number(r.week_consumed) / numDays;
-    const flag = avgConsumption > 0 ? Number(r.today_inventory) >= 2 * avgConsumption : null;
-    byWh.get(key).lines.push({ ...r, avgConsumption, flag });
-  }
-
-  const flaggedCount = rows.length ? [...byWh.values()].reduce((n, f) => n + f.lines.filter((l) => l.flag === true).length, 0) : 0;
-
-  let text = `📊 *CC/FC Inventory vs Avg Weekly Consumption*  |  ${dateLabel}\n`;
-  text += `Window: avg consumption ${rangeStartStr} → ${rangeEndStr} (${numDays}d) vs today's inventory\n`;
-  text += `⚠️ ${flaggedCount} material/facility combos flagged as overstocked (≥2x avg consumption)\n`;
-  text += `\nFull detail attached as CSV.`;
-
-  let csv = 'Facility,Material,Unit,Today Inventory,Avg Weekly Consumption,Overstocked (2x+)\n';
-  for (const { name, code, lines } of byWh.values()) {
-    for (const l of lines) {
-      const u = displayUnit(l);
-      const flagStr = l.flag === null ? 'N/A' : l.flag ? 'TRUE' : 'FALSE';
-      csv += `"${name} (${code})","${l.material_code}","${u}",${l.today_inventory},${l.avgConsumption.toFixed(2)},${flagStr}\n`;
-    }
+    if (!byCity.has(r.city)) byCity.set(r.city, []);
+    byCity.get(r.city).push(r);
   }
 
   const dateSlug = todayIst.replace(/-/g, '');
-  await sendReport(text, csv, `inventory-vs-consumption-${dateSlug}.csv`, `Inventory vs Avg Consumption — ${dateLabel}`);
+
+  for (const [city, cityRows] of byCity) {
+    const channelId = channelMap.get(city);
+    if (!channelId) { console.warn(`[slackReports] No Slack channel configured for city ${city} — skipping inventory-vs-consumption report`); continue; }
+
+    const byWh = new Map();
+    for (const r of cityRows) {
+      const key = r.warehouse_code;
+      if (!byWh.has(key)) byWh.set(key, { name: r.warehouse_name, code: r.warehouse_code, lines: [] });
+      const avgConsumption = Number(r.week_consumed) / numDays;
+      const flag = avgConsumption > 0 ? Number(r.today_inventory) >= 2 * avgConsumption : null;
+      byWh.get(key).lines.push({ ...r, avgConsumption, flag });
+    }
+
+    const flaggedCount = [...byWh.values()].reduce((n, f) => n + f.lines.filter((l) => l.flag === true).length, 0);
+
+    let text = `📊 *CC/FC Inventory vs Avg Weekly Consumption — ${city}*  |  ${dateLabel}\n`;
+    text += `Window: avg consumption ${rangeStartStr} → ${rangeEndStr} (${numDays}d) vs today's inventory\n`;
+    text += `⚠️ ${flaggedCount} material/facility combos flagged as overstocked (≥2x avg consumption)\n`;
+    text += `\nFull detail attached as CSV.`;
+
+    let csv = 'Facility,Material,Unit,Today Inventory,Avg Weekly Consumption,Overstocked (2x+)\n';
+    for (const { name, code, lines } of byWh.values()) {
+      for (const l of lines) {
+        const u = displayUnit(l);
+        const flagStr = l.flag === null ? 'N/A' : l.flag ? 'TRUE' : 'FALSE';
+        csv += `"${name} (${code})","${l.material_code}","${u}",${l.today_inventory},${l.avgConsumption.toFixed(2)},${flagStr}\n`;
+      }
+    }
+
+    await sendReport(text, csv, `inventory-vs-consumption-${city.toLowerCase()}-${dateSlug}.csv`, `Inventory vs Avg Consumption — ${city} — ${dateLabel}`, channelId);
+  }
 }
 
 // On boot, mark any consumption_runs row still stuck in RUNNING as FAILED —
