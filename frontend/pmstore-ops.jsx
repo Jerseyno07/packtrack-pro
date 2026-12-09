@@ -724,7 +724,9 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
   const [matSearch, setMatSearch] = useState('');
   const [showMatDd, setShowMatDd] = useState(false);
   const [items, setItems] = useState([]); // [{ material, qty_disp }]
+  const [ccFacilities, setCcFacilities] = useState([]);
   const [vendorName, setVendorName] = useState('');
+  const [vendorSearch, setVendorSearch] = useState('');
   const [showVendorDd, setShowVendorDd] = useState(false);
   const [vendorOther, setVendorOther] = useState('');
   const [grnType, setGrnType] = useState('NO_PO_INVOICE');
@@ -735,13 +737,22 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const matSearchRef = useRef(null);
+  const vendorSearchRef = useRef(null);
 
   useEffect(() => { api.listMaterials().then((d) => setMaterials(d.data || [])).catch(() => {}); }, [api]);
+  useEffect(() => { api.listWarehouses().then((d) => setCcFacilities((d.data || []).filter((w) => w.warehouse_type === 'CC'))).catch(() => {}); }, [api]);
 
   const filteredMaterials = materials.filter((m) => {
     const q = matSearch.toLowerCase();
     return !q || m.code.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
   });
+
+  // STO not found means the counterpart is a CC facility, not a vendor —
+  // so its options extend the vendor list with CC facility names instead of replacing it.
+  const vendorOptions = grnType === 'STO_NOT_FOUND'
+    ? [...VENDOR_NAMES, ...ccFacilities.map((f) => f.name)]
+    : VENDOR_NAMES;
+  const filteredVendorOptions = vendorOptions.filter((v) => v.toLowerCase().includes(vendorSearch.toLowerCase()));
 
   function toggleMaterial(m) {
     const isSelected = !!items.find((i) => i.material.id === m.id);
@@ -790,39 +801,6 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
       </div>
 
       <div className="relative">
-        <label className="block text-xs font-medium text-slate-500 mb-1">Vendor Name</label>
-        <button type="button" onClick={() => setShowVendorDd((v) => !v)}
-          onBlur={() => setTimeout(() => setShowVendorDd(false), 150)}
-          className="w-full flex items-center justify-between border border-slate-200 rounded-xl px-3 py-3 text-sm text-left bg-white">
-          <span className={vendorName ? 'text-slate-800' : 'text-slate-400'}>{vendorName === 'OTHERS' ? 'Others' : (vendorName || 'Select vendor…')}</span>
-          <ChevronDown size={16} className="text-slate-400" />
-        </button>
-        {showVendorDd && (
-          <div className="absolute z-20 w-full bg-white border border-slate-200 rounded-xl shadow-lg mt-1 max-h-60 overflow-y-auto">
-            {VENDOR_NAMES.map((v) => (
-              <button key={v} type="button" onMouseDown={() => { setVendorName(v); setShowVendorDd(false); }}
-                className={`w-full text-left px-3 py-2.5 text-sm border-b border-slate-100 ${vendorName === v ? 'bg-blue-50 text-blue-800 font-medium' : 'text-slate-600 hover:bg-slate-50'}`}>
-                {v}
-              </button>
-            ))}
-            <button type="button" onMouseDown={() => { setVendorName('OTHERS'); setShowVendorDd(false); }}
-              className={`w-full text-left px-3 py-2.5 text-sm font-medium ${vendorName === 'OTHERS' ? 'bg-blue-50 text-blue-800' : 'text-slate-600 hover:bg-slate-50'}`}>
-              Others
-            </button>
-          </div>
-        )}
-      </div>
-
-      {vendorName === 'OTHERS' && (
-        <div>
-          <label className="block text-xs font-medium text-slate-500 mb-1">Vendor Name (Others)</label>
-          <input type="text" value={vendorOther} onChange={(e) => setVendorOther(e.target.value)}
-            placeholder="Vendor name as on the invoice/challan"
-            className="w-full border border-slate-200 rounded-xl px-3 py-3 text-sm" />
-        </div>
-      )}
-
-      <div className="relative">
         <label className="block text-xs font-medium text-slate-500 mb-1">Type of GRN</label>
         <button type="button" onClick={() => setShowGrnTypeDd((v) => !v)}
           onBlur={() => setTimeout(() => setShowGrnTypeDd(false), 150)}
@@ -833,7 +811,14 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
         {showGrnTypeDd && (
           <div className="absolute z-20 w-full bg-white border border-slate-200 rounded-xl shadow-lg mt-1 max-h-60 overflow-y-auto">
             {GRN_TYPES.map((t) => (
-              <button key={t.value} type="button" onMouseDown={() => { setGrnType(t.value); setShowGrnTypeDd(false); }}
+              <button key={t.value} type="button"
+                onMouseDown={() => {
+                  setGrnType(t.value);
+                  setShowGrnTypeDd(false);
+                  // Previously picked vendor/facility may not belong to the new type's option set.
+                  setVendorName('');
+                  setVendorSearch('');
+                }}
                 className={`w-full text-left px-3 py-2.5 text-sm border-b border-slate-100 last:border-0 ${grnType === t.value ? 'bg-blue-50 text-blue-800 font-medium' : 'text-slate-600 hover:bg-slate-50'}`}>
                 {t.label}
               </button>
@@ -841,6 +826,48 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
           </div>
         )}
       </div>
+
+      <div className="relative">
+        <label className="block text-xs font-medium text-slate-500 mb-1">Vendor/Facility Name</label>
+        <button type="button" onClick={() => { setShowVendorDd((v) => !v); setTimeout(() => vendorSearchRef.current?.focus(), 0); }}
+          onBlur={() => setTimeout(() => setShowVendorDd(false), 150)}
+          className="w-full flex items-center justify-between border border-slate-200 rounded-xl px-3 py-3 text-sm text-left bg-white">
+          <span className={vendorName ? 'text-slate-800' : 'text-slate-400'}>{vendorName === 'OTHERS' ? 'Others' : (vendorName || 'Select vendor/facility…')}</span>
+          <ChevronDown size={16} className="text-slate-400" />
+        </button>
+        {showVendorDd && (
+          <div className="absolute z-20 w-full bg-white border border-slate-200 rounded-xl shadow-lg mt-1 max-h-72 overflow-y-auto">
+            <div className="p-2 sticky top-0 bg-white border-b border-slate-100">
+              <input ref={vendorSearchRef} type="text" value={vendorSearch}
+                onChange={(e) => setVendorSearch(e.target.value)}
+                placeholder="Search…"
+                className="w-full border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm" />
+            </div>
+            {filteredVendorOptions.map((v) => (
+              <button key={v} type="button" onMouseDown={() => { setVendorName(v); setShowVendorDd(false); }}
+                className={`w-full text-left px-3 py-2.5 text-sm border-b border-slate-100 ${vendorName === v ? 'bg-blue-50 text-blue-800 font-medium' : 'text-slate-600 hover:bg-slate-50'}`}>
+                {v}
+              </button>
+            ))}
+            {filteredVendorOptions.length === 0 && (
+              <div className="px-3 py-2.5 text-sm text-slate-400">No matches</div>
+            )}
+            <button type="button" onMouseDown={() => { setVendorName('OTHERS'); setShowVendorDd(false); }}
+              className={`w-full text-left px-3 py-2.5 text-sm font-medium ${vendorName === 'OTHERS' ? 'bg-blue-50 text-blue-800' : 'text-slate-600 hover:bg-slate-50'}`}>
+              Others
+            </button>
+          </div>
+        )}
+      </div>
+
+      {vendorName === 'OTHERS' && (
+        <div>
+          <label className="block text-xs font-medium text-slate-500 mb-1">Vendor/Facility Name (Others)</label>
+          <input type="text" value={vendorOther} onChange={(e) => setVendorOther(e.target.value)}
+            placeholder="Vendor/facility name as on the invoice/challan"
+            className="w-full border border-slate-200 rounded-xl px-3 py-3 text-sm" />
+        </div>
+      )}
 
       {grnType === 'OTHERS' && (
         <div>
