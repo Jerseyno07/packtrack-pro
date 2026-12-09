@@ -3534,7 +3534,7 @@ export default function App() {
   );
 
   const NAV = [
-    { id: 'dashboard', label: 'PM Store Dashboard', icon: TrendingUp, roles: ['PM_STORE_EXEC', 'ADMIN'] },
+    { id: 'dashboard', label: 'PM Store Dashboard', icon: TrendingUp, roles: ['PM_STORE_EXEC'] },
     { id: 'indent', label: 'Upload Indent', icon: Box, roles: ['CC_EXEC', 'FC_EXEC', 'CC_DP', 'FC_DP', 'FAC_INDENT', 'ADMIN'] },
     { id: 'po', label: 'Upload Purchase Orders', icon: Truck, roles: ['PM_STORE_EXEC', 'ADMIN'] },
     { id: 'ledger', label: 'Stock Ledger', icon: BookOpen, roles: ['PM_STORE_EXEC', 'ADMIN'] },
@@ -3591,7 +3591,7 @@ export default function App() {
           onDone={finishTour}
           steps={[
             { target: null, title: 'Welcome to PackTrack Admin', body: 'This tour walks you through every section and button in the portal. Use Next/Prev to navigate or Skip to dismiss at any time.' },
-            { target: 'admin-nav', title: 'Sidebar Navigation', body: 'Switch between sections using this sidebar. As admin you have access to PM Store Dashboard, Upload Indent, Upload Purchase Orders, Stock Ledger, Downloads, and the Admin Panel.', onEnter: () => setSection('admin') },
+            { target: 'admin-nav', title: 'Sidebar Navigation', body: 'Switch between sections using this sidebar. As admin you have access to Upload Indent, Upload Purchase Orders, Stock Ledger, Downloads, and the Admin Panel (the Overview tab inside it is now your dashboard).', onEnter: () => setSection('admin') },
             { target: 'po-sample-csv', title: 'Download Sample CSV', body: 'Always download the sample before uploading POs. Roll materials use no_of_rolls only (length is stored in the system); other materials use po_qty. Blank cells for unused columns are fine.', onEnter: () => { setSection('po'); setAdminTabForTour(null); } },
             { target: 'po-upload-btn', title: 'Upload Purchase Orders', body: 'After filling the CSV, upload it here. A single po_no can span multiple rows — one row per material under the same PO number.' },
             { target: 'ledger-filter', title: 'Stock Ledger', body: 'View all stock movements for any facility — GRNs, dispatches, consumption, and adjustments. Select a facility and date range, then hit View. Use Export to download the results as CSV.', onEnter: () => setSection('ledger') },
