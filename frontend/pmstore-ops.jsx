@@ -830,7 +830,6 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
       <div className="relative">
         <label className="block text-xs font-medium text-slate-500 mb-1">Vendor/Facility Name</label>
         <button type="button" onClick={() => { setShowVendorDd((v) => !v); setTimeout(() => vendorSearchRef.current?.focus(), 0); }}
-          onBlur={() => setTimeout(() => setShowVendorDd(false), 150)}
           className="w-full flex items-center justify-between border border-slate-200 rounded-xl px-3 py-3 text-sm text-left bg-white">
           <span className={vendorName ? 'text-slate-800' : 'text-slate-400'}>{vendorName === 'OTHERS' ? 'Others' : (vendorName || 'Select vendor/facility…')}</span>
           <ChevronDown size={16} className="text-slate-400" />
@@ -840,6 +839,7 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
             <div className="p-2 sticky top-0 bg-white border-b border-slate-100">
               <input ref={vendorSearchRef} type="text" value={vendorSearch}
                 onChange={(e) => setVendorSearch(e.target.value)}
+                onBlur={() => setTimeout(() => setShowVendorDd(false), 150)}
                 placeholder="Search…"
                 className="w-full border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm" />
             </div>
