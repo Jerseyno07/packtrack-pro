@@ -3,7 +3,7 @@
 // cron overlap or a manual re-run can't double-send the same day's report.
 
 const { generate } = require('./reportService');
-const { previousOpsDay } = require('../config/pmStoreFacilities');
+const { previousOpsDay, PM_STORE_CODE } = require('../config/pmStoreFacilities');
 const { sendXlsxReport, getCityChannelMap } = require('../cron/slackReports');
 
 async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients, mailEnabled = true } = {}) {
@@ -34,17 +34,22 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
       console.log(`[reports/runner] mailEnabled=false for ${reportKey} — skipping mail, Slack-only`);
     }
 
-    // Same xlsx + same summary, posted to Slack too — all 3 reports are
-    // BLR-only today (see CLAUDE.md note on these reports), so this just
-    // goes to Bangalore's channel. Never let a Slack failure fail the run —
-    // the email already went out, which is the part that matters.
+    // Same xlsx + same summary, posted to Slack too — routed to whichever
+    // city the report's underlying PM Store actually belongs to (looked up
+    // live, not a hardcoded city name), so this stays correct if that PM
+    // Store's city ever changes and naturally stays a no-op for every other
+    // city's channel, since this report's data isn't theirs. Never let a
+    // Slack failure fail the run — the email already went out, which is the
+    // part that matters.
     try {
+      const whRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [PM_STORE_CODE]);
+      const city = whRes.rows[0]?.city;
       const channelMap = await getCityChannelMap();
-      const channelId = channelMap.get('Bangalore');
+      const channelId = city && channelMap.get(city);
       if (channelId) {
         await sendXlsxReport(attachments[0].buffer, attachments[0].filename, slackText, channelId);
       } else {
-        console.warn('[reports/runner] No active Bangalore Slack channel configured — skipping Slack post for', reportKey);
+        console.warn(`[reports/runner] No active Slack channel configured for ${city || 'unknown city'} — skipping Slack post for`, reportKey);
       }
     } catch (e) {
       console.error('[reports/runner] Slack post failed for', reportKey, ':', e.message);
