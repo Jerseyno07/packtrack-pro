@@ -135,4 +135,14 @@ function fmtMonDOrdinal(dateStr) {
   return `${MONTHS[Number(m) - 1]} ${day}${suffix}`;
 }
 
-module.exports = { fmtDMonY, fmtDMon, fmtIstDateTime, fmtNum, fmtMoney, fmtMonDOrdinal, table, sectionTitle, wrapEmail, COLOR, GUIDE_URL };
+// Plain monospace table for Slack (wrapped in a ``` code block by callers) —
+// same rows/headers as the HTML `table()` above, just without the colors,
+// since Slack code blocks can't render background fills.
+function textTable(headers, rows) {
+  const all = [headers, ...rows].map((r) => r.map(String));
+  const widths = headers.map((_, c) => Math.max(...all.map((r) => (r[c] || '').length)));
+  const line = (r) => r.map((c, i) => String(c).padEnd(widths[i])).join('  ');
+  return [line(headers), widths.map((w) => '-'.repeat(w)).join('  '), ...rows.map(line)].join('\n');
+}
+
+module.exports = { fmtDMonY, fmtDMon, fmtIstDateTime, fmtNum, fmtMoney, fmtMonDOrdinal, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL };

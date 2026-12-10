@@ -7,7 +7,7 @@
 
 const { PM_STORE_CODE, BLR_FACILITY_CODES } = require('../config/pmStoreFacilities');
 const { unitsPerUom, costingUom, unitCostPerUom, fmtDbDate } = require('./materialCost');
-const { fmtDMon, fmtNum, fmtMoney, table, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
+const { fmtDMon, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
 
 const WINDOW_DAYS = 7; // for the rolling avg daily consumption used in the days metric
 const DAY_BUCKETS = ['<=3 days', '<=7 days', '>7 days', 'No Consumption'];
@@ -337,4 +337,17 @@ function buildSummaryHtml(data) {
   return wrapEmail({ introLines, bodyHtml, guideUrl: GUIDE_URL });
 }
 
-module.exports = { getData, buildWorkbook, buildSummaryHtml, computeRow, varianceStatus, dayBucket };
+function buildSlackText(data) {
+  const valueTxt = textTable(
+    ['Variance Value Category', 'Count of PM Code', 'Value (Rs.)'],
+    data.valueSummary.map((s) => [s.category, fmtNum(s.count), fmtMoney(s.value)])
+  );
+  const dayTxt = textTable(
+    ['Absolute Variance Days', 'Count of PM Code', 'Value (Rs.)'],
+    data.daySummary.map((s) => [s.bucket, fmtNum(s.count), fmtMoney(s.value)])
+  );
+  return `PFB the daily PM Issue vs Consumption report for QuickCom BLR, ops date ${fmtDMon(data.asOfDate)}.\n\n`
+    + `*Variance value summary*\n\`\`\`${valueTxt}\`\`\`\n\n*Absolute variance days distribution summary*\n\`\`\`${dayTxt}\`\`\`\n(Full SKU-wise detail in the attached file.)`;
+}
+
+module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText, computeRow, varianceStatus, dayBucket };

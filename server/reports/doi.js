@@ -3,7 +3,7 @@
 
 const { PM_STORE_CODE, BLR_FACILITY_CODES } = require('../config/pmStoreFacilities');
 const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate } = require('./materialCost');
-const { fmtDMon, fmtNum, fmtMoney, table, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
+const { fmtDMon, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
 
 // Same status->color mapping as the xlsx Summary sheet.
 const STATUS_ROW_COLOR = {
@@ -406,4 +406,14 @@ function buildSummaryHtml(data) {
   return wrapEmail({ introLines, bodyHtml, guideUrl: GUIDE_URL });
 }
 
-module.exports = { getData, buildWorkbook, buildSummaryHtml, computeRow, statusFor };
+// Slack version of the same Summary table (detail stays in the attached
+// xlsx — too many columns to read usefully in a chat code block).
+function buildSlackText(data) {
+  const totalCount = data.summary.reduce((a, s) => a + s.count, 0);
+  const totalValue = data.summary.reduce((a, s) => a + s.value, 0);
+  const rows = [...data.summary.map((s) => [s.status, fmtNum(s.count), fmtMoney(s.value)]), ['Grand Total', fmtNum(totalCount), fmtMoney(totalValue)]];
+  const txt = textTable(['Status', 'Count of SKU Code', 'Sum of Inventory value (Rs.)'], rows);
+  return `PFB the daily Holding Inventory report for the Central PM Store in QuickCom BLR.\n\n*Summary*\n\`\`\`${txt}\`\`\`\n(Full SKU-wise detail in the attached file.)`;
+}
+
+module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText, computeRow, statusFor };

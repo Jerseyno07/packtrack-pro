@@ -11,7 +11,7 @@
 
 const { PM_STORE_CODE } = require('../config/pmStoreFacilities');
 const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate } = require('./materialCost');
-const { fmtDMonY, fmtDMon, fmtIstDateTime, fmtNum, fmtMoney, table, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
+const { fmtDMonY, fmtDMon, fmtIstDateTime, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
 
 function datesBetweenExclusive(startStr, endStr) {
   const out = [];
@@ -509,11 +509,10 @@ function materialCode(data, materialId) {
 // Matches "BLR QuickCom Central PM Store Audit Loss Report" sample — a
 // single per-audit table (no separate Summary/Detail split in the email
 // body; per-PM breakdown is attachment-only, in PM_Audit_Backup).
-function buildSummaryHtml(data) {
+// Shared by the HTML and Slack renderings so both show the identical rows.
+function buildSummaryRows(data) {
   const rows = data.summaryByAudit || [];
   const total = (field) => rows.reduce((a, r) => a + r[field], 0);
-  const anyLoss = rows.some((r) => r.lossQtyNet !== 0);
-
   const tableRows = [
     ...rows.map((r) => [
       fmtDMonY(r.auditDate), r.auditRef, fmtIstDateTime(r.postedAt), r.openingPeriodFrom,
@@ -529,8 +528,14 @@ function buildSummaryHtml(data) {
       total('lossValueNet') === 0 ? '-' : fmtMoney(total('lossValueNet')),
       total('pmLinesWithLoss') === 0 ? '-' : fmtNum(total('pmLinesWithLoss')), total('lossLinesWithNoCost') === 0 ? '-' : fmtNum(total('lossLinesWithNoCost'))],
   ];
+  return { tableRows, anyLoss: rows.some((r) => r.lossQtyNet !== 0), totalLossValue: total('lossValueNet') };
+}
+
+function buildSummaryHtml(data) {
+  const { tableRows, anyLoss } = buildSummaryRows(data);
+  const rows = data.summaryByAudit || [];
   const isTotalRow = (i) => i === tableRows.length - 1;
-  const lossOf = (i) => (isTotalRow(i) ? total('lossQtyNet') : rows[i].lossQtyNet);
+  const lossOf = (i) => (isTotalRow(i) ? rows.reduce((a, r) => a + r.lossQtyNet, 0) : rows[i].lossQtyNet);
   const LOSS_COLS = new Set([12, 13, 14]); // Loss Qty (Net), Gross Loss Qty, Loss Value (Net, INR)
 
   const mainTable = table(SUMMARY_HEADERS, tableRows, {
@@ -553,4 +558,11 @@ function buildSummaryHtml(data) {
   return wrapEmail({ introLines, bodyHtml, guideUrl: GUIDE_URL });
 }
 
-module.exports = { getData, buildWorkbook, buildSummaryHtml };
+function buildSlackText(data) {
+  const { tableRows, anyLoss } = buildSummaryRows(data);
+  const txt = textTable(SUMMARY_HEADERS, tableRows);
+  const noLossNote = anyLoss ? '' : '\nNo audit loss or gain occurred during this time period.';
+  return `PFB the weekly Central PM Store Audit Loss Report for QuickCom BLR.\n\n*Audit-wise Summary*\n\`\`\`${txt}\`\`\`${noLossNote}`;
+}
+
+module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText };

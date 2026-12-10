@@ -4,6 +4,7 @@
 
 const { generate } = require('./reportService');
 const { previousOpsDay } = require('../config/pmStoreFacilities');
+const { sendXlsxReport, getCityChannelMap } = require('../cron/slackReports');
 
 async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients } = {}) {
   const date = asOfDate || previousOpsDay();
@@ -24,10 +25,27 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
   }
 
   try {
-    const { subject, html, attachments } = await generate(pool, reportKey, { asOfDate: date });
+    const { subject, html, slackText, attachments } = await generate(pool, reportKey, { asOfDate: date });
     const to = recipients?.to;
     const cc = recipients?.cc;
     await mailer.send({ to, cc, subject, html, attachments });
+
+    // Same xlsx + same summary, posted to Slack too — all 3 reports are
+    // BLR-only today (see CLAUDE.md note on these reports), so this just
+    // goes to Bangalore's channel. Never let a Slack failure fail the run —
+    // the email already went out, which is the part that matters.
+    try {
+      const channelMap = await getCityChannelMap();
+      const channelId = channelMap.get('Bangalore');
+      if (channelId) {
+        await sendXlsxReport(attachments[0].buffer, attachments[0].filename, slackText, channelId);
+      } else {
+        console.warn('[reports/runner] No active Bangalore Slack channel configured — skipping Slack post for', reportKey);
+      }
+    } catch (e) {
+      console.error('[reports/runner] Slack post failed for', reportKey, ':', e.message);
+    }
+
     await pool.query(
       `UPDATE report_runs SET status='SUCCESS', duration_ms=$1, completed_at=now() WHERE id=$2`,
       [Date.now() - start, runId]

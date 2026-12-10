@@ -148,6 +148,36 @@ async function sendReport(text, csvString, filename, title, channelIdOverride = 
   if (!completeData.ok) throw new Error(`Slack completeUpload failed: ${completeData.error}`);
 }
 
+// Upload a binary xlsx buffer (vs. sendReport's CSV text) — used by the
+// reports/ engine (doi, auditLoss, variance) to post the same attachment +
+// summary it already emails, to the report's city channel.
+async function sendXlsxReport(buffer, filename, text, channelId) {
+  const token = process.env.SLACK_BOT_TOKEN;
+  if (!token || !channelId) { console.warn('[slackReports] SLACK_BOT_TOKEN or channelId missing — skipping Slack xlsx post'); return; }
+
+  const urlRes = await fetch('https://slack.com/api/files.getUploadURLExternal', {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ filename, length: buffer.length }).toString(),
+  });
+  const urlData = await urlRes.json();
+  if (!urlData.ok) throw new Error(`Slack getUploadURL failed: ${urlData.error}`);
+
+  await fetch(urlData.upload_url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    body: buffer,
+  });
+
+  const completeRes = await fetch('https://slack.com/api/files.completeUploadExternal', {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ files: [{ id: urlData.file_id, title: filename }], channel_id: channelId, initial_comment: text }),
+  });
+  const completeData = await completeRes.json();
+  if (!completeData.ok) throw new Error(`Slack completeUpload failed: ${completeData.error}`);
+}
+
 function istDateLabel(d = new Date()) {
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
 }
@@ -875,4 +905,6 @@ module.exports = {
   sendAuditNotDoneAlertIfMissing,
   sendInventoryVsAvgConsumption,
   runAndAcceptConsumption,
+  sendXlsxReport,
+  getCityChannelMap,
 };
