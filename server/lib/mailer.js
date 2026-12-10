@@ -81,7 +81,8 @@ function adhocGrnApprovalEmailHtml({ approveUrl, facilityName, vendorName, grnTy
       </td></tr>
       <tr><td style="padding:0 32px 32px 32px;border-top:1px solid #f1f5f9;">
         <p style="margin:20px 0 0 0;font-size:12px;line-height:1.6;color:#94a3b8;">
-          Button not working? Copy this link: <a href="${approveUrl}" style="color:#94a3b8;">${approveUrl}</a><br/>
+          Button not working? Copy this link into your browser (plain text, not clickable, so it isn't rewritten by the mail
+          server's click-tracking redirect): <span style="color:#334155;">${approveUrl}</span><br/>
           Opening this link only shows the details — approving or rejecting needs a button click on that page.
         </p>
       </td></tr>
