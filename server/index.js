@@ -378,10 +378,18 @@ async function issueSession(user) {
   }
   const warehouse_ids = await filterWarehousesByBu(user.id, user.role, whRes.rows.map((r) => Number(r.warehouse_id)));
 
+  // Names/cities for the facility selector shown in the UI — just the id
+  // list isn't enough for a user to tell which city/facility they're on
+  // (confused one PM Store exec, 2026-12-10, since "all POs" and "only my
+  // city's POs" look identical when you don't know which city you're in).
+  const warehouses = warehouse_ids.length
+    ? (await pool.query('SELECT id, code, name, city FROM warehouses WHERE id = ANY($1) ORDER BY city, name', [warehouse_ids])).rows
+    : [];
+
   return {
     token,
     expires_at: expiresAt,
-    user: { id: user.id, name: user.name, email: user.email, role: user.role, warehouse_ids },
+    user: { id: user.id, name: user.name, email: user.email, role: user.role, warehouse_ids, warehouses },
   };
 }
 

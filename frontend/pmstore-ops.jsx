@@ -60,7 +60,7 @@ function makeApi(token) {
   return {
     login: (email, password) => req('POST', '/api/v1/auth/login', { email, password }),
     googleLogin: (idToken) => req('POST', '/api/v1/auth/google', { id_token: idToken }),
-    listOpenPOs: () => req('GET', '/api/v1/purchase-orders?status=OPEN,PARTIALLY_RECEIVED'),
+    listOpenPOs: (warehouseId) => req('GET', `/api/v1/purchase-orders?status=OPEN,PARTIALLY_RECEIVED${warehouseId ? `&warehouse_id=${warehouseId}` : ''}`),
     pendingByFacility: (date) => req('GET', `/api/v1/indents/pending-by-facility${date ? `?date=${date}` : ''}`),
     batchIssue: (payload) => req('POST', '/api/v1/stock-issues/batch', payload),
     createTransfer: (payload) => req('POST', '/api/v1/stock-issues/transfer', payload),
@@ -289,7 +289,7 @@ function GRNScreen({ api, warehouseId }) {
     setFetchError('');
     try {
       const [poData, issueData] = await Promise.all([
-        api.listOpenPOs(),
+        api.listOpenPOs(warehouseId),
         warehouseId ? api.listPendingIssues(warehouseId) : Promise.resolve({ data: [] }),
       ]);
       setOpenPOs(Array.isArray(poData) ? poData : poData.data ?? poData.rows ?? []);
@@ -1661,6 +1661,9 @@ export default function PMStoreOps() {
   const [user, setUser] = useState(null);
   const [tab, setTab] = useState('grn');
   const [showTour, setShowTour] = useState(false);
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState(null);
+  const warehouses = user?.warehouses?.length ? user.warehouses : (user?.warehouse_ids || []).map((id) => ({ id, name: null, city: null }));
+  const activeWarehouse = warehouses.find((w) => String(w.id) === String(selectedWarehouseId)) || warehouses[0];
 
   function finishTour() {
     setShowTour(false);
@@ -1670,6 +1673,7 @@ export default function PMStoreOps() {
   if (!token) {
     return <LoginScreen onLogin={(t, u) => {
       setToken(t); setUser(u);
+      setSelectedWarehouseId(u.warehouses?.[0]?.id ?? u.warehouse_ids?.[0] ?? null);
       let tourDone = false; try { tourDone = !!localStorage.getItem(`packtrack_tour_done_${u.role}`); } catch (_) {}
       if (!tourDone) setShowTour(true);
     }} />;
@@ -1709,6 +1713,19 @@ export default function PMStoreOps() {
             <LogOut size={20} />
           </button>
         </div>
+        {warehouses.length > 1 ? (
+          <select
+            value={selectedWarehouseId ?? ''}
+            onChange={(e) => setSelectedWarehouseId(e.target.value)}
+            className="mt-2 w-full text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5"
+          >
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>{w.city ? `${w.city} — ${w.name}` : `Facility ${w.id}`}</option>
+            ))}
+          </select>
+        ) : activeWarehouse?.city ? (
+          <div className="mt-1.5 text-sm font-semibold text-blue-700">{activeWarehouse.city} — {activeWarehouse.name}</div>
+        ) : null}
       </div>
 
       <div data-tour="pmstore-tabs" className="flex flex-wrap gap-1 bg-slate-100 rounded-xl p-1 mx-4 mt-3">
@@ -1720,11 +1737,11 @@ export default function PMStoreOps() {
       </div>
 
       <div className="px-4 pt-3 pb-8">
-        {tab === 'grn' && <GRNScreen api={client} warehouseId={user?.warehouse_ids?.[0]} />}
+        {tab === 'grn' && <GRNScreen api={client} warehouseId={selectedWarehouseId} />}
         {tab === 'issue' && <IssueScreen api={client} isAdmin={user?.role === 'ADMIN'} />}
-        {tab === 'transfer' && <TransferSendScreen api={client} sourceWarehouseId={user?.warehouse_ids?.[0]} lockDateToToday />}
-        {tab === 'stock' && <StoreStockView token={token} warehouseId={user?.warehouse_ids?.[0]} />}
-        {tab === 'audit' && <AuditScreen token={token} warehouseId={user?.warehouse_ids?.[0]} />}
+        {tab === 'transfer' && <TransferSendScreen api={client} sourceWarehouseId={selectedWarehouseId} lockDateToToday />}
+        {tab === 'stock' && <StoreStockView token={token} warehouseId={selectedWarehouseId} />}
+        {tab === 'audit' && <AuditScreen token={token} warehouseId={selectedWarehouseId} />}
       </div>
 
       <button
