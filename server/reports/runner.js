@@ -6,7 +6,7 @@ const { generate } = require('./reportService');
 const { previousOpsDay } = require('../config/pmStoreFacilities');
 const { sendXlsxReport, getCityChannelMap } = require('../cron/slackReports');
 
-async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients } = {}) {
+async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients, mailEnabled = true } = {}) {
   const date = asOfDate || previousOpsDay();
   const start = Date.now();
 
@@ -28,7 +28,11 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
     const { subject, html, slackText, attachments } = await generate(pool, reportKey, { asOfDate: date });
     const to = recipients?.to;
     const cc = recipients?.cc;
-    await mailer.send({ to, cc, subject, html, attachments });
+    if (mailEnabled) {
+      await mailer.send({ to, cc, subject, html, attachments });
+    } else {
+      console.log(`[reports/runner] mailEnabled=false for ${reportKey} — skipping mail, Slack-only`);
+    }
 
     // Same xlsx + same summary, posted to Slack too — all 3 reports are
     // BLR-only today (see CLAUDE.md note on these reports), so this just
