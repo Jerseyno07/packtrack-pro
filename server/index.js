@@ -63,7 +63,7 @@ const bcrypt = require('bcrypt');
 const helmet = require('helmet');
 const cors = require('cors');
 const { OAuth2Client } = require('google-auth-library');
-const { sendInviteEmail } = require('./lib/mailer');
+const { sendInviteEmail, sendAdhocGrnApprovalEmail } = require('./lib/mailer');
 const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 
@@ -1589,12 +1589,39 @@ const adhocGrnSchema = z.object({
   }).pipe(z.array(z.object({
     material_id: z.coerce.number().int().positive(),
     grn_qty: z.coerce.number().positive(),
+    // Required for every grn_type except STO_NOT_FOUND — enforced below via
+    // .refine(), since it depends on another field's value. STO_NOT_FOUND
+    // keeps using materials.master_price, same as before this approval flow.
+    unit_price: z.coerce.number().positive().optional(),
   })).min(1)),
   grn_date: z.string().min(1),
 }).refine((d) => d.grn_type !== 'OTHERS' || !!d.remarks?.trim(), {
   message: 'Remarks are mandatory when Type of GRN is "Others"',
   path: ['remarks'],
+}).refine((d) => d.grn_type === 'STO_NOT_FOUND' || d.items.every((i) => i.unit_price != null), {
+  message: 'Price per unit is mandatory for every material line unless Type of GRN is "STO not found"',
+  path: ['items'],
 });
+
+// Shared by the immediate-commit path (STO_NOT_FOUND) and the approval-decide
+// endpoint below — same goods_receipts + stock_ledger + audit posting either way.
+async function commitAdhocGrnItems(client, { warehouseId, items, grnDate, vendorName, grnType, remarks, receivedByUserId, invoiceImagePath }) {
+  const grnRefs = [];
+  for (const item of items) {
+    const grnRef = genRef('GRN');
+    const grnIns = await client.query(
+      `INSERT INTO goods_receipts (grn_ref, po_id, warehouse_id, material_id, grn_qty, unit_price, grn_date, vendor_name, grn_type, received_by_user_id, invoice_image_path, notes)
+       VALUES ($1,NULL,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      [grnRef, warehouseId, item.material_id, item.grn_qty, item.unit_price, grnDate, vendorName, grnType, receivedByUserId, invoiceImagePath, remarks || null]
+    );
+    const grnId = grnIns.rows[0].id;
+
+    await postLedgerEntry(client, { warehouseId, materialId: item.material_id, movementType: 'GRN_INWARD', qtyDelta: item.grn_qty, unitCost: item.unit_price, refTable: 'goods_receipts', refId: grnId, movementDate: grnDate });
+    await writeAudit(client, { userId: receivedByUserId, action: 'ADHOC_GRN_CREATED', entityTable: 'goods_receipts', entityId: grnId, detail: { grnRef, vendor_name: vendorName, grn_type: grnType, material_id: item.material_id, qty: item.grn_qty, unit_price: item.unit_price, remarks: remarks || null } });
+    grnRefs.push(grnRef);
+  }
+  return grnRefs;
+}
 
 app.post('/api/v1/goods-receipts/adhoc', authenticate, requireRole('PM_STORE_EXEC', 'ADMIN'),
   grnImageUpload.single('invoice_image'),
@@ -1621,45 +1648,199 @@ app.post('/api/v1/goods-receipts/adhoc', authenticate, requireRole('PM_STORE_EXE
     }
 
     const materialIds = d.items.map((i) => i.material_id);
-    const matRes = await pool.query('SELECT id, master_price FROM materials WHERE id = ANY($1) AND is_active', [materialIds]);
+    const matRes = await pool.query('SELECT id, master_price, code FROM materials WHERE id = ANY($1) AND is_active', [materialIds]);
     const matMap = new Map(matRes.rows.map((r) => [Number(r.id), r]));
     for (const item of d.items) {
       if (!matMap.get(item.material_id)) throw new ApiError(404, 'MATERIAL_NOT_FOUND', `Material ${item.material_id} not found`);
     }
 
+    // One invoice/challan photo covers every material line in this GRN —
+    // upload once, reuse the same R2 key for every goods_receipts row below.
+    const r2Key = `grn-invoices/${warehouseId}-${Date.now()}${path.extname(req.file.originalname)}`;
+    await uploadToR2(r2Key, req.file.buffer, req.file.mimetype);
+
+    if (d.grn_type === 'STO_NOT_FOUND') {
+      // No PO to snapshot a price from, and no operator-entered price for this
+      // type — master_price is the best available reference cost so this
+      // receipt doesn't drag the material's weighted-average cost to zero.
+      const items = d.items.map((item) => ({ ...item, unit_price: Number(matMap.get(item.material_id).master_price) || 0 }));
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const grnRefs = await commitAdhocGrnItems(client, {
+          warehouseId, items, grnDate: d.grn_date, vendorName: d.vendor_name, grnType: d.grn_type,
+          remarks: d.remarks?.trim(), receivedByUserId: req.user.id, invoiceImagePath: r2Key,
+        });
+        await client.query('COMMIT');
+        res.status(201).json({ status: 'POSTED', grn_refs: grnRefs, grn_ref: grnRefs[0] });
+      } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+      return;
+    }
+
+    // Every other grn_type: operator entered a price, which needs sign-off
+    // before it posts to stock_ledger — stage it in adhoc_grn_approvals instead
+    // of committing immediately. See Obsidian note 22.
+    const whRes = await pool.query('SELECT name, approver_user_id FROM warehouses WHERE id = $1', [warehouseId]);
+    const warehouse = whRes.rows[0];
+    if (!warehouse?.approver_user_id) {
+      throw new ApiError(400, 'NO_APPROVER_CONFIGURED', 'This facility has no approver assigned yet — ask an admin to set one on the Facilities tab before submitting a priced Adhoc GRN');
+    }
+    const approverRes = await pool.query('SELECT id, email, name FROM users WHERE id = $1', [warehouse.approver_user_id]);
+    const approver = approverRes.rows[0];
+
+    const token = crypto.randomBytes(32).toString('hex');
     const client = await pool.connect();
+    let approvalId;
     try {
       await client.query('BEGIN');
-
-      // One invoice/challan photo covers every material line in this GRN —
-      // upload once, reuse the same R2 key for every goods_receipts row below.
-      const r2Key = `grn-invoices/${warehouseId}-${Date.now()}${path.extname(req.file.originalname)}`;
-      await uploadToR2(r2Key, req.file.buffer, req.file.mimetype);
-
-      const grnRefs = [];
+      const insRes = await client.query(
+        `INSERT INTO adhoc_grn_approvals (warehouse_id, vendor_name, grn_type, remarks, grn_date, invoice_image_path, submitted_by, approve_token, token_expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() + interval '7 days') RETURNING id`,
+        [warehouseId, d.vendor_name, d.grn_type, d.remarks?.trim() || null, d.grn_date, r2Key, req.user.id, token]
+      );
+      approvalId = insRes.rows[0].id;
       for (const item of d.items) {
-        // No PO to snapshot a price from — master_price is the best available
-        // reference cost so this receipt doesn't drag the material's weighted-
-        // average cost down to zero at this warehouse.
-        const unitCost = Number(matMap.get(item.material_id).master_price) || 0;
-        const grnRef = genRef('GRN');
-        const grnIns = await client.query(
-          `INSERT INTO goods_receipts (grn_ref, po_id, warehouse_id, material_id, grn_qty, unit_price, grn_date, vendor_name, grn_type, received_by_user_id, invoice_image_path, notes)
-           VALUES ($1,NULL,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-          [grnRef, warehouseId, item.material_id, item.grn_qty, unitCost, d.grn_date, d.vendor_name, d.grn_type, req.user.id, r2Key, d.remarks?.trim() || null]
+        await client.query(
+          `INSERT INTO adhoc_grn_approval_lines (approval_id, material_id, grn_qty, unit_price) VALUES ($1,$2,$3,$4)`,
+          [approvalId, item.material_id, item.grn_qty, item.unit_price]
         );
-        const grnId = grnIns.rows[0].id;
-
-        await postLedgerEntry(client, { warehouseId, materialId: item.material_id, movementType: 'GRN_INWARD', qtyDelta: item.grn_qty, unitCost, refTable: 'goods_receipts', refId: grnId, movementDate: d.grn_date });
-        await writeAudit(client, { userId: req.user.id, action: 'ADHOC_GRN_CREATED', entityTable: 'goods_receipts', entityId: grnId, detail: { grnRef, vendor_name: d.vendor_name, grn_type: d.grn_type, material_id: item.material_id, qty: item.grn_qty, remarks: d.remarks?.trim() || null } });
-        grnRefs.push(grnRef);
       }
-
+      await writeAudit(client, { userId: req.user.id, action: 'ADHOC_GRN_APPROVAL_SUBMITTED', entityTable: 'adhoc_grn_approvals', entityId: approvalId, detail: { vendor_name: d.vendor_name, grn_type: d.grn_type, line_count: d.items.length, approver_user_id: approver?.id } });
       await client.query('COMMIT');
-      res.status(201).json({ grn_refs: grnRefs, grn_ref: grnRefs[0] });
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+
+    if (approver?.email) {
+      sendAdhocGrnApprovalEmail({
+        toEmail: approver.email,
+        approvalId,
+        facilityName: warehouse.name,
+        vendorName: d.vendor_name,
+        grnType: d.grn_type,
+        lineCount: d.items.length,
+        approveUrl: `${process.env.FRONTEND_ORIGIN || ''}/approve/${token}`,
+        writeAudit,
+        pool,
+      }).catch(() => {});
+    }
+
+    res.status(202).json({ status: 'PENDING_APPROVAL', approval_id: approvalId, approver_name: approver?.name || null });
   })
 );
+
+// ── Adhoc GRN approvals ───────────────────────────────────────────────────────
+
+async function decideAdhocGrnApproval({ approvalId, decision, note, decidedByUserId }) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const appRes = await client.query('SELECT * FROM adhoc_grn_approvals WHERE id = $1 FOR UPDATE', [approvalId]);
+    const approval = appRes.rows[0];
+    if (!approval) throw new ApiError(404, 'NOT_FOUND', 'Approval not found');
+    if (approval.status !== 'PENDING') throw new ApiError(409, 'ALREADY_DECIDED', `This GRN was already ${approval.status.toLowerCase()}`);
+    if (new Date(approval.token_expires_at) < new Date()) throw new ApiError(410, 'EXPIRED', 'This approval link has expired');
+
+    if (decision === 'APPROVE') {
+      const linesRes = await client.query('SELECT material_id, grn_qty, unit_price FROM adhoc_grn_approval_lines WHERE approval_id = $1', [approvalId]);
+      await commitAdhocGrnItems(client, {
+        warehouseId: approval.warehouse_id,
+        items: linesRes.rows,
+        grnDate: approval.grn_date,
+        vendorName: approval.vendor_name,
+        grnType: approval.grn_type,
+        remarks: approval.remarks,
+        receivedByUserId: approval.submitted_by,
+        invoiceImagePath: approval.invoice_image_path,
+      });
+    }
+
+    await client.query(
+      `UPDATE adhoc_grn_approvals SET status = $1, decided_by = $2, decided_at = now(), decision_note = $3 WHERE id = $4`,
+      [decision === 'APPROVE' ? 'APPROVED' : 'REJECTED', decidedByUserId, note || null, approvalId]
+    );
+    await writeAudit(client, { userId: decidedByUserId, action: decision === 'APPROVE' ? 'ADHOC_GRN_APPROVED' : 'ADHOC_GRN_REJECTED', entityTable: 'adhoc_grn_approvals', entityId: approvalId, detail: { note: note || null } });
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+}
+
+const decideSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT']),
+  note: z.string().optional(),
+});
+
+async function fetchApprovalDetail(whereClause, params) {
+  const { rows } = await pool.query(`
+    SELECT a.*, w.name AS warehouse_name, w.code AS warehouse_code, u.name AS submitted_by_name
+    FROM adhoc_grn_approvals a
+    JOIN warehouses w ON w.id = a.warehouse_id
+    JOIN users u ON u.id = a.submitted_by
+    WHERE ${whereClause}
+  `, params);
+  const approval = rows[0];
+  if (!approval) return null;
+  const lines = await pool.query(`
+    SELECT l.material_id, l.grn_qty, l.unit_price, m.code AS material_code
+    FROM adhoc_grn_approval_lines l JOIN materials m ON m.id = l.material_id
+    WHERE l.approval_id = $1 ORDER BY m.code
+  `, [approval.id]);
+  return { ...approval, lines: lines.rows };
+}
+
+// Admin/approver list — ADMIN sees everything, others see only warehouses they're the assigned approver for.
+app.get('/api/v1/admin/adhoc-grn-approvals', authenticate, requireRole('ADMIN', 'PM_STORE_EXEC', 'PROCUREMENT'), asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(`
+    SELECT a.id, a.warehouse_id, w.name AS warehouse_name, a.vendor_name, a.grn_type, a.status,
+           a.submitted_at, u.name AS submitted_by_name,
+           (SELECT COUNT(*) FROM adhoc_grn_approval_lines l WHERE l.approval_id = a.id)::int AS line_count
+    FROM adhoc_grn_approvals a
+    JOIN warehouses w ON w.id = a.warehouse_id
+    JOIN users u ON u.id = a.submitted_by
+    WHERE $1 = 'ADMIN' OR w.approver_user_id = $2
+    ORDER BY (a.status = 'PENDING') DESC, a.submitted_at DESC
+    LIMIT 200
+  `, [req.user.role, req.user.id]);
+  res.json({ data: rows });
+}));
+
+app.get('/api/v1/admin/adhoc-grn-approvals/:id', authenticate, requireRole('ADMIN', 'PM_STORE_EXEC', 'PROCUREMENT'), asyncHandler(async (req, res) => {
+  const approval = await fetchApprovalDetail('a.id = $1', [req.params.id]);
+  if (!approval) throw new ApiError(404, 'NOT_FOUND', 'Approval not found');
+  if (req.user.role !== 'ADMIN') {
+    const wh = await pool.query('SELECT approver_user_id FROM warehouses WHERE id = $1', [approval.warehouse_id]);
+    if (wh.rows[0]?.approver_user_id !== req.user.id) throw new ApiError(403, 'FORBIDDEN', 'You are not the assigned approver for this facility');
+  }
+  res.json(approval);
+}));
+
+app.post('/api/v1/admin/adhoc-grn-approvals/:id/decide', authenticate, requireRole('ADMIN', 'PM_STORE_EXEC', 'PROCUREMENT'), asyncHandler(async (req, res) => {
+  const parsed = decideSchema.safeParse(req.body);
+  if (!parsed.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid decision payload', parsed.error.issues);
+  if (req.user.role !== 'ADMIN') {
+    const wh = await pool.query(`SELECT w.approver_user_id FROM adhoc_grn_approvals a JOIN warehouses w ON w.id = a.warehouse_id WHERE a.id = $1`, [req.params.id]);
+    if (wh.rows[0]?.approver_user_id !== req.user.id) throw new ApiError(403, 'FORBIDDEN', 'You are not the assigned approver for this facility');
+  }
+  await decideAdhocGrnApproval({ approvalId: req.params.id, decision: parsed.data.decision, note: parsed.data.note?.trim(), decidedByUserId: req.user.id });
+  res.json({ ok: true });
+}));
+
+// Public, no-login token endpoints — for the emailed (and future WhatsApp) link.
+// GET is side-effect-free on purpose (safe for email-client link prescanning);
+// the decision only happens on the POST, from a button click on that page.
+app.get('/api/v1/adhoc-grn-approvals/token/:token', asyncHandler(async (req, res) => {
+  const approval = await fetchApprovalDetail('a.approve_token = $1', [req.params.token]);
+  if (!approval) throw new ApiError(404, 'NOT_FOUND', 'Invalid or unknown approval link');
+  if (approval.status !== 'PENDING') return res.json({ ...approval, already_decided: true });
+  if (new Date(approval.token_expires_at) < new Date()) return res.json({ ...approval, expired: true });
+  res.json(approval);
+}));
+
+app.post('/api/v1/adhoc-grn-approvals/token/:token/decide', asyncHandler(async (req, res) => {
+  const parsed = decideSchema.safeParse(req.body);
+  if (!parsed.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid decision payload', parsed.error.issues);
+  const found = await pool.query('SELECT id FROM adhoc_grn_approvals WHERE approve_token = $1', [req.params.token]);
+  if (!found.rows.length) throw new ApiError(404, 'NOT_FOUND', 'Invalid or unknown approval link');
+  await decideAdhocGrnApproval({ approvalId: found.rows[0].id, decision: parsed.data.decision, note: parsed.data.note?.trim(), decidedByUserId: null });
+  res.json({ ok: true });
+}));
 
 app.get('/api/v1/procurement/unmapped-grns', authenticate, requireRole('PROCUREMENT', 'ADMIN'), asyncHandler(async (req, res) => {
   const r = await pool.query(
@@ -2829,8 +3010,10 @@ app.patch('/api/v1/admin/business-units/:id', authenticate, requireRole('ADMIN')
 
 app.get('/api/v1/admin/facilities', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
   const r = await pool.query(
-    `SELECT w.id, w.code, w.name, w.city, w.warehouse_type, w.is_active, w.business_unit_id, bu.name AS business_unit_name
-     FROM warehouses w JOIN business_units bu ON bu.id = w.business_unit_id ORDER BY w.name`
+    `SELECT w.id, w.code, w.name, w.city, w.warehouse_type, w.is_active, w.business_unit_id, bu.name AS business_unit_name,
+            w.approver_user_id, au.name AS approver_name
+     FROM warehouses w JOIN business_units bu ON bu.id = w.business_unit_id
+     LEFT JOIN users au ON au.id = w.approver_user_id ORDER BY w.name`
   );
   res.json({ data: r.rows });
 }));
@@ -2842,6 +3025,7 @@ app.post('/api/v1/admin/facilities', authenticate, requireRole('ADMIN'), asyncHa
     city: z.string().min(1).max(60),
     warehouse_type: z.enum(['PM_STORE', 'CC', 'FC']),
     business_unit_id: z.coerce.number().int().positive(),
+    approver_user_id: z.coerce.number().int().positive().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid facility payload', parsed.error.issues);
@@ -2849,9 +3033,9 @@ app.post('/api/v1/admin/facilities', authenticate, requireRole('ADMIN'), asyncHa
   const buCheck = await pool.query('SELECT id FROM business_units WHERE id=$1 AND is_active', [d.business_unit_id]);
   if (!buCheck.rows.length) throw new ApiError(422, 'INVALID_BU', 'business_unit_id does not refer to an active business unit');
   const r = await pool.query(
-    `INSERT INTO warehouses (code, name, city, warehouse_type, business_unit_id) VALUES ($1,$2,$3,$4,$5)
-     RETURNING id, code, name, city, warehouse_type, is_active, business_unit_id`,
-    [d.code, d.name, d.city, d.warehouse_type, d.business_unit_id]
+    `INSERT INTO warehouses (code, name, city, warehouse_type, business_unit_id, approver_user_id) VALUES ($1,$2,$3,$4,$5,$6)
+     RETURNING id, code, name, city, warehouse_type, is_active, business_unit_id, approver_user_id`,
+    [d.code, d.name, d.city, d.warehouse_type, d.business_unit_id, d.approver_user_id ?? null]
   );
   await writeAudit(pool, { userId: req.user.id, action: 'FACILITY_CREATED', entityTable: 'warehouses', entityId: r.rows[0].id, detail: d });
   res.status(201).json({ data: r.rows[0] });
@@ -2863,6 +3047,7 @@ app.patch('/api/v1/admin/facilities/:id', authenticate, requireRole('ADMIN'), as
     city: z.string().min(1).max(60).optional(),
     warehouse_type: z.enum(['PM_STORE', 'CC', 'FC']).optional(),
     business_unit_id: z.coerce.number().int().positive().optional(),
+    approver_user_id: z.coerce.number().int().positive().nullable().optional(),
     is_active: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -2877,7 +3062,7 @@ app.patch('/api/v1/admin/facilities/:id', authenticate, requireRole('ADMIN'), as
   for (const [col, val] of Object.entries(d)) { vals.push(val); sets.push(`${col}=$${vals.length}`); }
   vals.push(req.params.id);
   const r = await pool.query(
-    `UPDATE warehouses SET ${sets.join(',')} WHERE id=$${vals.length} RETURNING id, code, name, city, warehouse_type, is_active, business_unit_id`, vals
+    `UPDATE warehouses SET ${sets.join(',')} WHERE id=$${vals.length} RETURNING id, code, name, city, warehouse_type, is_active, business_unit_id, approver_user_id`, vals
   );
   if (!r.rows.length) throw new ApiError(404, 'NOT_FOUND', 'Facility not found');
   await writeAudit(pool, { userId: req.user.id, action: 'FACILITY_UPDATED', entityTable: 'warehouses', entityId: Number(req.params.id), detail: d });

@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useCallback, useRef, Fragment } from 'rea
 import { Upload, FileSpreadsheet, Package, AlertTriangle, CheckCircle2, Clock, TrendingUp, LogOut, ChevronRight, Truck, Box, Calendar, Download, Shield, RefreshCw, X, Zap, Users, BookOpen, ArrowDownCircle, ArrowUpCircle, MapPin, Building2, XCircle } from 'lucide-react';
 import TourOverlay from './TourOverlay.jsx';
 import DicePendingSection from './DicePendingSection.jsx';
+import AdhocGrnApprovalsSection from './AdhocGrnApprovalsSection.jsx';
 
 const BASE_URL = '';
 
@@ -1155,7 +1156,7 @@ function AdminPanel({ token, tabOverride }) {
   async function submitFacility() {
     if (!facilityModal) return;
     setFacilityError('');
-    const { id, code, name, city, warehouse_type, business_unit_id } = facilityModal;
+    const { id, code, name, city, warehouse_type, business_unit_id, approver_user_id } = facilityModal;
     if (!code?.trim() || !name?.trim() || !city?.trim() || !business_unit_id) {
       setFacilityError('Code, name, city, and business unit are required.'); return;
     }
@@ -1163,8 +1164,8 @@ function AdminPanel({ token, tabOverride }) {
     try {
       const url = id ? `${BASE_URL}/api/v1/admin/facilities/${id}` : `${BASE_URL}/api/v1/admin/facilities`;
       const body = id
-        ? { name, city, warehouse_type, business_unit_id }
-        : { code, name, city, warehouse_type, business_unit_id };
+        ? { name, city, warehouse_type, business_unit_id, approver_user_id: approver_user_id || null }
+        : { code, name, city, warehouse_type, business_unit_id, approver_user_id: approver_user_id || undefined };
       const res = await fetch(url, { method: id ? 'PATCH' : 'POST', headers: hdrs, body: JSON.stringify(body) });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message || 'Failed to save facility');
@@ -1470,7 +1471,7 @@ function AdminPanel({ token, tabOverride }) {
     }
   }, [tab]);
   useEffect(() => { if (tab === 'users') { fetchUsers(); fetchPmStoreWarehouses(); fetchFacilityWarehouses(); fetchBusinessUnits(); } }, [tab, fetchUsers, fetchPmStoreWarehouses]);
-  useEffect(() => { if (tab === 'facilities') { fetchFacilitiesList(); fetchBusinessUnits(); } }, [tab, fetchFacilitiesList, fetchBusinessUnits]);
+  useEffect(() => { if (tab === 'facilities') { fetchFacilitiesList(); fetchBusinessUnits(); fetchUsers(); } }, [tab, fetchFacilitiesList, fetchBusinessUnits, fetchUsers]);
 
   async function submitReverse() {
     if (!reverseReason.trim()) { setReverseError('Reason is required.'); return; }
@@ -1506,6 +1507,7 @@ function AdminPanel({ token, tabOverride }) {
     { id: 'overview', label: 'Overview' },
     { id: 'pos', label: 'Purchase Orders' },
     { id: 'dicePending', label: 'DICE Pending' },
+    { id: 'adhocGrnApprovals', label: 'Adhoc GRN Approvals' },
     { id: 'issues', label: 'Stock Issues' },
     { id: 'transit-diff', label: 'Transit Difference' },
     { id: 'stock', label: 'Current Stock' },
@@ -1618,6 +1620,7 @@ function AdminPanel({ token, tabOverride }) {
       )}
 
       {tab === 'dicePending' && <DicePendingSection token={token} />}
+      {tab === 'adhocGrnApprovals' && <AdhocGrnApprovalsSection token={token} />}
 
       {tab === 'issues' && (
         <div className="space-y-3">
@@ -3062,7 +3065,7 @@ function AdminPanel({ token, tabOverride }) {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <button
-                          onClick={() => setFacilityModal({ id: f.id, code: f.code, name: f.name, city: f.city, warehouse_type: f.warehouse_type, business_unit_id: Number(f.business_unit_id) })}
+                          onClick={() => setFacilityModal({ id: f.id, code: f.code, name: f.name, city: f.city, warehouse_type: f.warehouse_type, business_unit_id: Number(f.business_unit_id), approver_user_id: f.approver_user_id ? Number(f.approver_user_id) : null })}
                           className="text-xs px-2 py-1 rounded-md bg-blue-50 text-blue-600 hover:bg-blue-100 font-medium"
                         >
                           Edit
@@ -3138,6 +3141,16 @@ function AdminPanel({ token, tabOverride }) {
                   {businessUnits.map((bu) => <option key={bu.id} value={bu.id}>{bu.name}</option>)}
                 </select>
               </div>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500 mb-1 block">
+                Approver {facilityModal.warehouse_type === 'PM_STORE' && <span className="text-slate-400 font-normal">(for priced Adhoc GRN approval)</span>}
+              </label>
+              <select value={facilityModal.approver_user_id ?? ''} onChange={(e) => setFacilityModal((p) => ({ ...p, approver_user_id: e.target.value ? Number(e.target.value) : null }))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <option value="">None</option>
+                {usersList.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.role?.replace('_', ' ')})</option>)}
+              </select>
             </div>
             {facilityError && (
               <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2">
@@ -3596,7 +3609,7 @@ export default function App() {
             { target: 'po-upload-btn', title: 'Upload Purchase Orders', body: 'After filling the CSV, upload it here. A single po_no can span multiple rows — one row per material under the same PO number.' },
             { target: 'ledger-filter', title: 'Stock Ledger', body: 'View all stock movements for any facility — GRNs, dispatches, consumption, and adjustments. Select a facility and date range, then hit View. Use Export to download the results as CSV.', onEnter: () => setSection('ledger') },
             { target: 'downloads-section', title: 'Downloads', body: 'Every indent and PO file uploaded to the system is stored here. Click Download on any row to get a fresh pre-signed link — links expire after 1 hour.', onEnter: () => setSection('downloads') },
-            { target: 'admin-tabs', title: 'Admin Panel Tabs', body: 'The admin panel has 14 tabs: Overview, Purchase Orders, DICE Pending, Stock Issues, Transit Difference, Current Stock, Audit Log, Materials, SKU Master, Consumption Runs, Consumption History, Min Stock Levels, Users, and Facilities.', onEnter: () => { setSection('admin'); setAdminTabForTour('overview'); } },
+            { target: 'admin-tabs', title: 'Admin Panel Tabs', body: 'The admin panel has 15 tabs: Overview, Purchase Orders, DICE Pending, Adhoc GRN Approvals, Stock Issues, Transit Difference, Current Stock, Audit Log, Materials, SKU Master, Consumption Runs, Consumption History, Min Stock Levels, Users, and Facilities.', onEnter: () => { setSection('admin'); setAdminTabForTour('overview'); } },
             { target: null, title: 'Overview — Multi-City Dashboard', body: 'The landing tab now that there are multiple cities and PM Stores. Top row of KPIs across every city, one card per PM Store (facilities served, open POs, pending indent qty, low stock, last consumption run), a consumption-failure table when the scraper has been failing, low-stock alerts, and a recent-activity feed — all in one place instead of digging through individual tabs.', onEnter: () => setAdminTabForTour('overview') },
             { target: 'admin-refresh', title: 'Refresh', body: 'Re-fetches all data from the server without a full page reload. Use this after making changes in another session.' },
             { target: 'po-filter', title: 'Active / All Toggle', body: 'Active shows only open and partially received POs. Switch to All to include closed, cancelled, and force-completed POs too.', onEnter: () => setAdminTabForTour('pos') },

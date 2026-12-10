@@ -723,7 +723,8 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
   const [materials, setMaterials] = useState([]);
   const [matSearch, setMatSearch] = useState('');
   const [showMatDd, setShowMatDd] = useState(false);
-  const [items, setItems] = useState([]); // [{ material, qty_disp }]
+  const [items, setItems] = useState([]); // [{ material, qty_disp, price_disp }]
+  const [pendingApproval, setPendingApproval] = useState(null); // { approver_name } once submitted for approval
   const [ccFacilities, setCcFacilities] = useState([]);
   const [vendorName, setVendorName] = useState('');
   const [vendorSearch, setVendorSearch] = useState('');
@@ -757,7 +758,7 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
   function toggleMaterial(m) {
     const isSelected = !!items.find((i) => i.material.id === m.id);
     if (isSelected) setItems((prev) => prev.filter((i) => i.material.id !== m.id));
-    else setItems((prev) => [...prev, { material: m, qty_disp: '' }]);
+    else setItems((prev) => [...prev, { material: m, qty_disp: '', price_disp: '' }]);
     // Keep the dropdown open and the search box focused so multiple materials
     // can be picked without re-opening the menu after each click.
     setTimeout(() => matSearchRef.current?.focus(), 0);
@@ -765,10 +766,15 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
 
   function removeItem(materialId) { setItems((prev) => prev.filter((i) => i.material.id !== materialId)); }
   function setQty(materialId, val) { setItems((prev) => prev.map((i) => (i.material.id === materialId ? { ...i, qty_disp: val } : i))); }
+  function setPrice(materialId, val) { setItems((prev) => prev.map((i) => (i.material.id === materialId ? { ...i, price_disp: val } : i))); }
+
+  // Price per unit is mandatory for every type except STO not found (that type
+  // still falls back to materials.master_price server-side, same as before).
+  const priceRequired = grnType !== 'STO_NOT_FOUND';
 
   const finalVendorName = vendorName === 'OTHERS' ? vendorOther.trim() : vendorName;
   const canSubmit = !!warehouseId && !!finalVendorName && !!grnType && items.length > 0
-    && items.every((i) => Number(i.qty_disp) > 0) && !!grnDate && !!image
+    && items.every((i) => Number(i.qty_disp) > 0 && (!priceRequired || Number(i.price_disp) > 0)) && !!grnDate && !!image
     && (grnType !== 'OTHERS' || !!remarks.trim()) && !submitting;
 
   async function handleSubmit() {
@@ -780,16 +786,37 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
         vendor_name: finalVendorName,
         grn_type: grnType,
         remarks: grnType === 'OTHERS' ? remarks.trim() : undefined,
-        items: items.map((i) => ({ material_id: i.material.id, grn_qty: toBase(i.material, i.qty_disp) })),
+        items: items.map((i) => ({
+          material_id: i.material.id,
+          grn_qty: toBase(i.material, i.qty_disp),
+          unit_price: priceRequired ? Number(i.price_disp) : undefined,
+        })),
         grn_date: grnDate,
       };
       const res = await api.createAdhocGrn(fields, image);
-      onSubmitted({ grn_ref: res.grn_ref });
+      if (res.status === 'PENDING_APPROVAL') {
+        setPendingApproval({ approver_name: res.approver_name });
+      } else {
+        onSubmitted({ grn_ref: res.grn_ref });
+      }
     } catch (e) {
       setError(e.message || 'Failed to post adhoc GRN.');
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (pendingApproval) {
+    return (
+      <div className="space-y-4 py-8 text-center">
+        <div className="w-12 h-12 mx-auto rounded-full bg-amber-100 text-amber-600 flex items-center justify-center text-2xl">⏳</div>
+        <h2 className="text-lg font-bold text-slate-900">Submitted — awaiting approval</h2>
+        <p className="text-sm text-slate-500">
+          This GRN won't post to stock until {pendingApproval.approver_name || 'the assigned approver'} approves it.
+        </p>
+        <button onClick={onBack} className="text-sm text-blue-600 font-medium">Back</button>
+      </div>
+    );
   }
 
   return (
@@ -915,7 +942,7 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
       {items.length > 0 && (
         <div className="space-y-2">
           {items.map((item) => (
-            <div key={item.material.id} className="bg-white border border-slate-200 rounded-xl px-3 py-2.5 flex items-center gap-3">
+            <div key={item.material.id} className="bg-white border border-slate-200 rounded-xl px-3 py-2.5 flex items-center gap-3 flex-wrap">
               <div className="flex-1 min-w-0">
                 <div className="text-xs font-mono font-medium text-blue-700">{item.material.code}</div>
                 <div className="text-xs text-slate-500 truncate">{item.material.name}</div>
@@ -925,9 +952,20 @@ function AdhocGrnForm({ api, warehouseId, onBack, onSubmitted }) {
                 step={item.material.pieces_per_kg ? '0.001' : '1'}
                 value={item.qty_disp}
                 onChange={(e) => setQty(item.material.id, e.target.value)}
-                placeholder="0"
-                className="w-24 border border-slate-200 rounded-lg px-2 py-1.5 text-sm text-right" />
+                placeholder="Qty"
+                className="w-20 border border-slate-200 rounded-lg px-2 py-1.5 text-sm text-right" />
               <span className="text-xs text-slate-400 w-8">{dispUnit(item.material)}</span>
+              {priceRequired && (
+                <>
+                  <span className="text-xs text-slate-400">₹</span>
+                  <input
+                    type="number" min="0" step="0.01"
+                    value={item.price_disp}
+                    onChange={(e) => setPrice(item.material.id, e.target.value)}
+                    placeholder="Price/unit"
+                    className="w-24 border border-slate-200 rounded-lg px-2 py-1.5 text-sm text-right" />
+                </>
+              )}
               <button onClick={() => removeItem(item.material.id)} className="text-slate-300 hover:text-red-400 text-lg leading-none">×</button>
             </div>
           ))}
