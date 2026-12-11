@@ -8,6 +8,7 @@
 const { PM_STORE_CODE, BLR_FACILITY_CODES } = require('../config/pmStoreFacilities');
 const { unitsPerUom, costingUom, unitCostPerUom, fmtDbDate } = require('./materialCost');
 const { fmtDMon, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
+const { renderTableImage } = require('./tableImage');
 
 const WINDOW_DAYS = 7; // for the rolling avg daily consumption used in the days metric
 const DAY_BUCKETS = ['<=3 days', '<=7 days', '>7 days', 'No Consumption'];
@@ -286,26 +287,35 @@ function buildSummarySheet(wb, data) {
   ws.getColumn(3).width = 20;
 }
 
-function buildSummaryHtml(data) {
-  const valueTable = table(
-    ['Variance Value Category', 'Count of PM Code', 'Value (₹)'],
-    data.valueSummary.map((s) => [s.category, fmtNum(s.count), fmtMoney(s.value)]),
-    {
+// Shared by the HTML, Slack text, and Slack image renderings.
+function valueSummarySpec(data) {
+  return {
+    headers: ['Variance Value Category', 'Count of PM Code', 'Value (Rs.)'],
+    rows: data.valueSummary.map((s) => [s.category, fmtNum(s.count), fmtMoney(s.value)]),
+    opts: {
       rowBg: (i) => (data.valueSummary[i].category === 'Total' ? COLOR.totalBg : data.valueSummary[i].category === 'Positive' ? COLOR.good : COLOR.bad),
       cellText: (i) => (data.valueSummary[i].category === 'Total' ? null : data.valueSummary[i].category === 'Positive' ? COLOR.goodText : COLOR.badText),
       bold: (i) => data.valueSummary[i].category === 'Total',
-    }
-  );
-
-  const dayTable = table(
-    ['Absolute Variance Days', 'Count of PM Code', 'Value (₹)'],
-    data.daySummary.map((s) => [s.bucket, fmtNum(s.count), fmtMoney(s.value)]),
-    {
+    },
+  };
+}
+function daySummarySpec(data) {
+  return {
+    headers: ['Absolute Variance Days', 'Count of PM Code', 'Value (Rs.)'],
+    rows: data.daySummary.map((s) => [s.bucket, fmtNum(s.count), fmtMoney(s.value)]),
+    opts: {
       rowBg: (i) => (data.daySummary[i].bucket === 'Total' ? COLOR.totalBg : (DAY_BUCKET_COLOR[data.daySummary[i].bucket] || [COLOR.band])[0]),
       cellText: (i) => (data.daySummary[i].bucket === 'Total' ? null : (DAY_BUCKET_COLOR[data.daySummary[i].bucket] || [null, null])[1]),
       bold: (i) => data.daySummary[i].bucket === 'Total',
-    }
-  );
+    },
+  };
+}
+
+function buildSummaryHtml(data) {
+  const valueSpec = valueSummarySpec(data);
+  const daySpec = daySummarySpec(data);
+  const valueTable = table(valueSpec.headers, valueSpec.rows, valueSpec.opts);
+  const dayTable = table(daySpec.headers, daySpec.rows, daySpec.opts);
 
   const detailTable = table(
     ['PM SKU Name', 'Category', 'UoM', 'Issued Qty (UoM)', 'Consumption Derived Qty (UoM)', 'Variance Qty (UoM)', 'Cost per UoM', 'Value',
@@ -338,16 +348,23 @@ function buildSummaryHtml(data) {
 }
 
 function buildSlackText(data) {
-  const valueTxt = textTable(
-    ['Variance Value Category', 'Count of PM Code', 'Value (Rs.)'],
-    data.valueSummary.map((s) => [s.category, fmtNum(s.count), fmtMoney(s.value)])
-  );
-  const dayTxt = textTable(
-    ['Absolute Variance Days', 'Count of PM Code', 'Value (Rs.)'],
-    data.daySummary.map((s) => [s.bucket, fmtNum(s.count), fmtMoney(s.value)])
-  );
+  const valueSpec = valueSummarySpec(data);
+  const daySpec = daySummarySpec(data);
+  const valueTxt = textTable(valueSpec.headers, valueSpec.rows);
+  const dayTxt = textTable(daySpec.headers, daySpec.rows);
   return `PFB the daily PM Issue vs Consumption report for QuickCom BLR, ops date ${fmtDMon(data.asOfDate)}.\n\n`
     + `*Variance value summary*\n\`\`\`${valueTxt}\`\`\`\n\n*Absolute variance days distribution summary*\n\`\`\`${dayTxt}\`\`\`\n(Full SKU-wise detail in the attached file.)`;
 }
 
-module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText, computeRow, varianceStatus, dayBucket };
+// Two images (one per summary table) — Slack can't render the HTML
+// version's cell colors, so this keeps that formatting outside the xlsx.
+function buildSlackImages(data) {
+  const valueSpec = valueSummarySpec(data);
+  const daySpec = daySummarySpec(data);
+  return [
+    renderTableImage(valueSpec.headers, valueSpec.rows, valueSpec.opts, 'Variance value summary'),
+    renderTableImage(daySpec.headers, daySpec.rows, daySpec.opts, 'Absolute variance days distribution summary'),
+  ];
+}
+
+module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText, buildSlackImages, computeRow, varianceStatus, dayBucket };

@@ -148,34 +148,46 @@ async function sendReport(text, csvString, filename, title, channelIdOverride = 
   if (!completeData.ok) throw new Error(`Slack completeUpload failed: ${completeData.error}`);
 }
 
-// Upload a binary xlsx buffer (vs. sendReport's CSV text) — used by the
-// reports/ engine (doi, auditLoss, variance) to post the same attachment +
-// summary it already emails, to the report's city channel.
-async function sendXlsxReport(buffer, filename, text, channelId) {
+// Upload one or more binary files (xlsx/png/...) in a single Slack message —
+// used by the reports/ engine (doi, auditLoss, variance) to post the same
+// xlsx it already emails, plus colored PNGs of the summary tables (Slack
+// can't render the HTML email's cell colors, an image is the only way to
+// keep them), to the report's city channel. `files`: [{ buffer, filename,
+// contentType }].
+async function sendFilesToSlack(files, text, channelId) {
   const token = process.env.SLACK_BOT_TOKEN;
-  if (!token || !channelId) { console.warn('[slackReports] SLACK_BOT_TOKEN or channelId missing — skipping Slack xlsx post'); return; }
+  if (!token || !channelId) { console.warn('[slackReports] SLACK_BOT_TOKEN or channelId missing — skipping Slack post'); return; }
 
-  const urlRes = await fetch('https://slack.com/api/files.getUploadURLExternal', {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ filename, length: buffer.length }).toString(),
-  });
-  const urlData = await urlRes.json();
-  if (!urlData.ok) throw new Error(`Slack getUploadURL failed: ${urlData.error}`);
+  const uploaded = [];
+  for (const f of files) {
+    const urlRes = await fetch('https://slack.com/api/files.getUploadURLExternal', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ filename: f.filename, length: f.buffer.length }).toString(),
+    });
+    const urlData = await urlRes.json();
+    if (!urlData.ok) throw new Error(`Slack getUploadURL failed for ${f.filename}: ${urlData.error}`);
 
-  await fetch(urlData.upload_url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
-    body: buffer,
-  });
+    await fetch(urlData.upload_url, {
+      method: 'POST',
+      headers: { 'Content-Type': f.contentType },
+      body: f.buffer,
+    });
+    uploaded.push({ id: urlData.file_id, title: f.filename });
+  }
 
   const completeRes = await fetch('https://slack.com/api/files.completeUploadExternal', {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ files: [{ id: urlData.file_id, title: filename }], channel_id: channelId, initial_comment: text }),
+    body: JSON.stringify({ files: uploaded, channel_id: channelId, initial_comment: text }),
   });
   const completeData = await completeRes.json();
   if (!completeData.ok) throw new Error(`Slack completeUpload failed: ${completeData.error}`);
+}
+
+// Kept for anything still calling the single-xlsx form directly.
+async function sendXlsxReport(buffer, filename, text, channelId) {
+  return sendFilesToSlack([{ buffer, filename, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }], text, channelId);
 }
 
 function istDateLabel(d = new Date()) {
@@ -906,5 +918,6 @@ module.exports = {
   sendInventoryVsAvgConsumption,
   runAndAcceptConsumption,
   sendXlsxReport,
+  sendFilesToSlack,
   getCityChannelMap,
 };

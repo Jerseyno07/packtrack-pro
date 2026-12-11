@@ -4,7 +4,7 @@
 
 const { generate } = require('./reportService');
 const { previousOpsDay, PM_STORE_CODE } = require('../config/pmStoreFacilities');
-const { sendXlsxReport, getCityChannelMap } = require('../cron/slackReports');
+const { sendFilesToSlack, getCityChannelMap } = require('../cron/slackReports');
 
 async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients, mailEnabled = true } = {}) {
   const date = asOfDate || previousOpsDay();
@@ -25,7 +25,7 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
   }
 
   try {
-    const { subject, html, slackText, attachments } = await generate(pool, reportKey, { asOfDate: date });
+    const { subject, html, slackImages, attachments } = await generate(pool, reportKey, { asOfDate: date });
     const to = recipients?.to;
     const cc = recipients?.cc;
     if (mailEnabled) {
@@ -34,20 +34,25 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
       console.log(`[reports/runner] mailEnabled=false for ${reportKey} — skipping mail, Slack-only`);
     }
 
-    // Same xlsx + same summary, posted to Slack too — routed to whichever
-    // city the report's underlying PM Store actually belongs to (looked up
-    // live, not a hardcoded city name), so this stays correct if that PM
-    // Store's city ever changes and naturally stays a no-op for every other
-    // city's channel, since this report's data isn't theirs. Never let a
-    // Slack failure fail the run — the email already went out, which is the
-    // part that matters.
+    // Same xlsx + colored PNGs of the summary tables (Slack can't render the
+    // HTML email's cell colors — an image is the only way to keep them),
+    // posted to Slack too — routed to whichever city the report's underlying
+    // PM Store actually belongs to (looked up live, not a hardcoded city
+    // name), so this stays correct if that PM Store's city ever changes and
+    // naturally stays a no-op for every other city's channel, since this
+    // report's data isn't theirs. Never let a Slack failure fail the run —
+    // the email already went out, which is the part that matters.
     try {
       const whRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [PM_STORE_CODE]);
       const city = whRes.rows[0]?.city;
       const channelMap = await getCityChannelMap();
       const channelId = city && channelMap.get(city);
       if (channelId) {
-        await sendXlsxReport(attachments[0].buffer, attachments[0].filename, slackText, channelId);
+        const files = [
+          { buffer: attachments[0].buffer, filename: attachments[0].filename, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+          ...slackImages.map((buf, i) => ({ buffer: buf, filename: `summary-${i + 1}.png`, contentType: 'image/png' })),
+        ];
+        await sendFilesToSlack(files, subject, channelId);
       } else {
         console.warn(`[reports/runner] No active Slack channel configured for ${city || 'unknown city'} — skipping Slack post for`, reportKey);
       }

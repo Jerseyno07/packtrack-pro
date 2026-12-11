@@ -18,6 +18,7 @@ async function generate(pool, reportKey, { asOfDate } = {}) {
   const buffer = await wb.xlsx.writeBuffer();
   const html = entry.module.buildSummaryHtml(data);
   const slackText = entry.module.buildSlackText(data);
+  const slackImages = entry.module.buildSlackImages(data);
 
   // Filename = <date generated, ordinal> - <report type>, e.g.
   // "Nov 20th - Audit Loss Report.xlsx" — per direct instruction.
@@ -27,6 +28,7 @@ async function generate(pool, reportKey, { asOfDate } = {}) {
     subject: entry.subject(date),
     html,
     slackText,
+    slackImages,
     attachments: [{ filename, buffer: Buffer.from(buffer) }],
   };
 }

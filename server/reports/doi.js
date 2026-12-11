@@ -4,6 +4,7 @@
 const { PM_STORE_CODE, BLR_FACILITY_CODES } = require('../config/pmStoreFacilities');
 const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate } = require('./materialCost');
 const { fmtDMon, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
+const { renderTableImage } = require('./tableImage');
 
 // Same status->color mapping as the xlsx Summary sheet.
 const STATUS_ROW_COLOR = {
@@ -356,19 +357,22 @@ function buildSummarySheet(wb, data) {
 }
 
 // Matches "BLR QuickCom Central PM Store Holding Inventory Report" sample.
-function buildSummaryHtml(data) {
+// Shared by the HTML, Slack text, and Slack image renderings.
+function summarySpec(data) {
   const totalCount = data.summary.reduce((a, s) => a + s.count, 0);
   const totalValue = data.summary.reduce((a, s) => a + s.value, 0);
-  const summaryRows = [...data.summary.map((s) => [s.status, fmtNum(s.count), fmtMoney(s.value)]), ['Grand Total', fmtNum(totalCount), fmtMoney(totalValue)]];
-  const summaryTable = table(
-    ['Status', 'Count of SKU Code', 'Sum of Inventory value (Rs.)'],
-    summaryRows,
-    {
-      rowBg: (i) => (i === summaryRows.length - 1 ? COLOR.totalBg : (STATUS_ROW_COLOR[data.summary[i]?.status] || [COLOR.band])[0]),
-      cellText: (i) => (i === summaryRows.length - 1 ? null : (STATUS_ROW_COLOR[data.summary[i]?.status] || [null, null])[1]),
-      bold: (i) => i === summaryRows.length - 1,
-    }
-  );
+  const rows = [...data.summary.map((s) => [s.status, fmtNum(s.count), fmtMoney(s.value)]), ['Grand Total', fmtNum(totalCount), fmtMoney(totalValue)]];
+  const opts = {
+    rowBg: (i) => (i === rows.length - 1 ? COLOR.totalBg : (STATUS_ROW_COLOR[data.summary[i]?.status] || [COLOR.band])[0]),
+    cellText: (i) => (i === rows.length - 1 ? null : (STATUS_ROW_COLOR[data.summary[i]?.status] || [null, null])[1]),
+    bold: (i) => i === rows.length - 1,
+  };
+  return { headers: ['Status', 'Count of SKU Code', 'Sum of Inventory value (Rs.)'], rows, opts };
+}
+
+function buildSummaryHtml(data) {
+  const { headers, rows: summaryRows, opts } = summarySpec(data);
+  const summaryTable = table(headers, summaryRows, opts);
 
   const auditLabel = data.audit ? fmtDMon(data.audit.audit_date) : 'n/a';
   const dayHeaders = (data.days || []).map(fmtDMon);
@@ -407,13 +411,19 @@ function buildSummaryHtml(data) {
 }
 
 // Slack version of the same Summary table (detail stays in the attached
-// xlsx — too many columns to read usefully in a chat code block).
+// xlsx — too many columns to read usefully in a chat code block/image).
 function buildSlackText(data) {
-  const totalCount = data.summary.reduce((a, s) => a + s.count, 0);
-  const totalValue = data.summary.reduce((a, s) => a + s.value, 0);
-  const rows = [...data.summary.map((s) => [s.status, fmtNum(s.count), fmtMoney(s.value)]), ['Grand Total', fmtNum(totalCount), fmtMoney(totalValue)]];
-  const txt = textTable(['Status', 'Count of SKU Code', 'Sum of Inventory value (Rs.)'], rows);
+  const { headers, rows } = summarySpec(data);
+  const txt = textTable(headers, rows);
   return `PFB the daily Holding Inventory report for the Central PM Store in QuickCom BLR.\n\n*Summary*\n\`\`\`${txt}\`\`\`\n(Full SKU-wise detail in the attached file.)`;
 }
 
-module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText, computeRow, statusFor };
+// Colored PNG of the same Summary table — Slack can't render the HTML
+// table's cell colors, so this keeps that formatting where the text/code
+// block version can't.
+function buildSlackImages(data) {
+  const { headers, rows, opts } = summarySpec(data);
+  return [renderTableImage(headers, rows, opts, "PM Store SKU DOI — Summary")];
+}
+
+module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText, buildSlackImages, computeRow, statusFor };

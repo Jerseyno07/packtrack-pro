@@ -12,6 +12,7 @@
 const { PM_STORE_CODE } = require('../config/pmStoreFacilities');
 const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate } = require('./materialCost');
 const { fmtDMonY, fmtDMon, fmtIstDateTime, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
+const { renderTableImage } = require('./tableImage');
 
 function datesBetweenExclusive(startStr, endStr) {
   const out = [];
@@ -528,22 +529,21 @@ function buildSummaryRows(data) {
       total('lossValueNet') === 0 ? '-' : fmtMoney(total('lossValueNet')),
       total('pmLinesWithLoss') === 0 ? '-' : fmtNum(total('pmLinesWithLoss')), total('lossLinesWithNoCost') === 0 ? '-' : fmtNum(total('lossLinesWithNoCost'))],
   ];
-  return { tableRows, anyLoss: rows.some((r) => r.lossQtyNet !== 0), totalLossValue: total('lossValueNet') };
-}
-
-function buildSummaryHtml(data) {
-  const { tableRows, anyLoss } = buildSummaryRows(data);
-  const rows = data.summaryByAudit || [];
   const isTotalRow = (i) => i === tableRows.length - 1;
-  const lossOf = (i) => (isTotalRow(i) ? rows.reduce((a, r) => a + r.lossQtyNet, 0) : rows[i].lossQtyNet);
+  const lossOf = (i) => (isTotalRow(i) ? total('lossQtyNet') : rows[i].lossQtyNet);
   const LOSS_COLS = new Set([12, 13, 14]); // Loss Qty (Net), Gross Loss Qty, Loss Value (Net, INR)
-
-  const mainTable = table(SUMMARY_HEADERS, tableRows, {
+  const opts = {
     rowBg: (i) => (isTotalRow(i) ? COLOR.totalBg : null),
     bold: (i) => isTotalRow(i),
     cellBg: (i, c) => (LOSS_COLS.has(c) ? (lossOf(i) > 0 ? COLOR.bad : COLOR.good) : null),
     cellText: (i, c) => (LOSS_COLS.has(c) ? (lossOf(i) > 0 ? COLOR.badText : COLOR.goodText) : null),
-  });
+  };
+  return { tableRows, opts, anyLoss: rows.some((r) => r.lossQtyNet !== 0), totalLossValue: total('lossValueNet') };
+}
+
+function buildSummaryHtml(data) {
+  const { tableRows, opts, anyLoss } = buildSummaryRows(data);
+  const mainTable = table(SUMMARY_HEADERS, tableRows, opts);
 
   const introLines = [
     'PFB the weekly Central PM Store Audit Loss Report for QuickCom BLR.',
@@ -565,4 +565,9 @@ function buildSlackText(data) {
   return `PFB the weekly Central PM Store Audit Loss Report for QuickCom BLR.\n\n*Audit-wise Summary*\n\`\`\`${txt}\`\`\`${noLossNote}`;
 }
 
-module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText };
+function buildSlackImages(data) {
+  const { tableRows, opts } = buildSummaryRows(data);
+  return [renderTableImage(SUMMARY_HEADERS, tableRows, opts, 'Central PM Store Audit Loss — Audit-wise Summary')];
+}
+
+module.exports = { getData, buildWorkbook, buildSummaryHtml, buildSlackText, buildSlackImages };
