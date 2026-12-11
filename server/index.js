@@ -1691,7 +1691,21 @@ app.post('/api/v1/goods-receipts/adhoc', authenticate, requireRole('PM_STORE_EXE
     const whRes = await pool.query('SELECT name, approver_user_id FROM warehouses WHERE id = $1', [warehouseId]);
     const warehouse = whRes.rows[0];
     if (!warehouse?.approver_user_id) {
-      throw new ApiError(400, 'NO_APPROVER_CONFIGURED', 'This facility has no approver assigned yet — ask an admin to set one on the Facilities tab before submitting a priced Adhoc GRN');
+      // No approver assigned ("None" on the Facilities tab) — per direct
+      // instruction, that means no sign-off is required, not a hard stop.
+      // Post immediately with the operator-entered price, same as
+      // STO_NOT_FOUND, just keeping that type's own master_price fallback.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const grnRefs = await commitAdhocGrnItems(client, {
+          warehouseId, items: d.items, grnDate: d.grn_date, vendorName: d.vendor_name, grnType: d.grn_type,
+          remarks: d.remarks?.trim(), receivedByUserId: req.user.id, invoiceImagePath: r2Key,
+        });
+        await client.query('COMMIT');
+        res.status(201).json({ status: 'POSTED', grn_refs: grnRefs, grn_ref: grnRefs[0] });
+      } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+      return;
     }
     const approverRes = await pool.query('SELECT id, email, name FROM users WHERE id = $1', [warehouse.approver_user_id]);
     const approver = approverRes.rows[0];
