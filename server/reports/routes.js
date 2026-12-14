@@ -23,8 +23,11 @@ function registerReportRoutes(app, { pool, authenticate, requireRole, asyncHandl
   app.post('/api/reports/:key/run', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
     const { key } = req.params;
     const dryRun = req.query.dryRun === 'true';
-    const { date } = req.query;
-    const result = await runReport(pool, defaultMailer, key, { asOfDate: date, dryRun });
+    const { date, channel_id: channelIdOverride } = req.query;
+    // channel_id lets ADMIN redirect the Slack post to any channel for
+    // manual testing (e.g. verifying a rendering fix) without touching the
+    // report's real city routing — mailer stays LogMailer regardless either way.
+    const result = await runReport(pool, defaultMailer, key, { asOfDate: date, dryRun, channelIdOverride });
     res.json(result);
   }));
 }

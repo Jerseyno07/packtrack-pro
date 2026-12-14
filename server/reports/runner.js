@@ -6,7 +6,7 @@ const { generate } = require('./reportService');
 const { previousOpsDay, PM_STORE_CODE } = require('../config/pmStoreFacilities');
 const { sendFilesToSlack, getCityChannelMap } = require('../cron/slackReports');
 
-async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients, mailEnabled = true } = {}) {
+async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients, mailEnabled = true, channelIdOverride = null } = {}) {
   const date = asOfDate || previousOpsDay();
   const start = Date.now();
 
@@ -43,10 +43,14 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
     // report's data isn't theirs. Never let a Slack failure fail the run —
     // the email already went out, which is the part that matters.
     try {
-      const whRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [PM_STORE_CODE]);
-      const city = whRes.rows[0]?.city;
-      const channelMap = await getCityChannelMap();
-      const channelId = city && channelMap.get(city);
+      let channelId = channelIdOverride;
+      let city = null;
+      if (!channelId) {
+        const whRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [PM_STORE_CODE]);
+        city = whRes.rows[0]?.city;
+        const channelMap = await getCityChannelMap();
+        channelId = city && channelMap.get(city);
+      }
       if (channelId) {
         const files = [
           { buffer: attachments[0].buffer, filename: attachments[0].filename, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
