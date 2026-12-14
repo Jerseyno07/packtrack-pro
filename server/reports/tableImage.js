@@ -7,8 +7,13 @@
 const { createCanvas } = require('canvas');
 const { COLOR } = require('./emailTemplate');
 
-const FONT = '13px Arial';
-const HEADER_FONT = 'bold 13px Arial';
+// "Arial" doesn't exist on Railway's container (no fonts installed at all by
+// default) — Cairo/Pango silently fell back to drawing the missing-glyph
+// "tofu" box for every character instead of erroring. DejaVu Sans is the
+// font actually installed at runtime via RAILPACK_DEPLOY_APT_PACKAGES
+// (fonts-dejavu-core), set on the Railway service — must match that package.
+const FONT = '13px "DejaVu Sans"';
+const HEADER_FONT = 'bold 13px "DejaVu Sans"';
 const PAD_X = 12;
 const ROW_H = 30;
 const MAX_COL_W = 260;
@@ -43,7 +48,7 @@ function renderTableImage(headers, rows, opts = {}, title = null) {
     ctx.fillStyle = COLOR.titleBg;
     ctx.fillRect(0, 0, width, titleH);
     ctx.fillStyle = COLOR.titleText;
-    ctx.font = 'bold 15px Arial';
+    ctx.font = 'bold 15px "DejaVu Sans"';
     ctx.textBaseline = 'middle';
     ctx.fillText(title, PAD_X, titleH / 2);
     y = titleH;
