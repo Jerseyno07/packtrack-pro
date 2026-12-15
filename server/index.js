@@ -416,7 +416,7 @@ app.post('/api/v1/auth/login', asyncHandler(async (req, res) => {
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
 const GOOGLE_WORKSPACE_DOMAIN = process.env.GOOGLE_WORKSPACE_DOMAIN;
 const googleClient = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
-const GOOGLE_AUTH_ROLES = ['ADMIN', 'PM_STORE_EXEC', 'PROCUREMENT', 'PM_CONFIG', 'CC_EXEC', 'FC_EXEC', 'FAC_INDENT']; // phase-1 scope only
+const GOOGLE_AUTH_ROLES = ['ADMIN', 'PM_STORE_EXEC', 'PROCUREMENT', 'PM_CONFIG', 'CC_EXEC', 'FC_EXEC', 'FAC_INDENT', 'QC']; // phase-1 scope only
 
 app.post('/api/v1/auth/google', asyncHandler(async (req, res) => {
   if (!googleClient) throw new ApiError(503, 'GOOGLE_AUTH_NOT_CONFIGURED', 'Google sign-in is not configured on this server');
@@ -525,7 +525,7 @@ app.post('/api/v1/users', authenticate, requireRole('ADMIN'), asyncHandler(async
     name: z.string().min(1).optional(),
     email: z.string().email(),
     password: z.string().min(8).optional(),
-    role: z.enum(['ADMIN', 'PM_STORE_EXEC', 'CC_EXEC', 'FC_EXEC', 'CC_DP', 'FC_DP', 'PROCUREMENT', 'PM_CONFIG', 'FAC_INDENT']),
+    role: z.enum(['ADMIN', 'PM_STORE_EXEC', 'CC_EXEC', 'FC_EXEC', 'CC_DP', 'FC_DP', 'PROCUREMENT', 'PM_CONFIG', 'FAC_INDENT', 'QC']),
     warehouse_ids: z.array(z.coerce.number().int().positive()).optional().default([]),
     business_unit_ids: z.array(z.coerce.number().int().positive()).optional().default([]),
     auth_provider: z.enum(['LOCAL', 'GOOGLE']).optional().default('LOCAL'),
@@ -577,7 +577,7 @@ app.post('/api/v1/users', authenticate, requireRole('ADMIN'), asyncHandler(async
 
 app.patch('/api/v1/admin/users/:id', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
   const schema = z.object({
-    role: z.enum(['ADMIN', 'PM_STORE_EXEC', 'CC_EXEC', 'FC_EXEC', 'CC_DP', 'FC_DP', 'PROCUREMENT', 'PM_CONFIG', 'FAC_INDENT']).optional(),
+    role: z.enum(['ADMIN', 'PM_STORE_EXEC', 'CC_EXEC', 'FC_EXEC', 'CC_DP', 'FC_DP', 'PROCUREMENT', 'PM_CONFIG', 'FAC_INDENT', 'QC']).optional(),
     warehouse_ids: z.array(z.coerce.number().int().positive()).optional(),
     business_unit_ids: z.array(z.coerce.number().int().positive()).optional(),
     is_active: z.boolean().optional(),
@@ -3503,7 +3503,7 @@ const pmconfigScanHistoryByEanSql = `
 // field (e.g. primary_pm_other) is then required instead of a real code.
 const PM_OTHER_SENTINEL = '__OTHER__';
 
-app.get('/api/v1/pmconfig/lookup', authenticate, requireRole('PM_CONFIG', 'ADMIN'), asyncHandler(async (req, res) => {
+app.get('/api/v1/pmconfig/lookup', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), asyncHandler(async (req, res) => {
   const { ean } = req.query;
   if (!ean) throw new ApiError(400, 'EAN_REQUIRED', 'ean query param is required');
   const trimmedEan = String(ean).trim();
@@ -3554,7 +3554,7 @@ const pmconfigPhotoUpload = multer({
   },
 });
 
-app.post('/api/v1/pmconfig/validate', authenticate, requireRole('PM_CONFIG', 'ADMIN'), pmconfigPhotoUpload.single('photo'),
+app.post('/api/v1/pmconfig/validate', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), pmconfigPhotoUpload.single('photo'),
   asyncHandler(async (req, res) => {
     const schema = z.object({
       // sku_code is absent when the EAN scanned had no FSN mapping at all —
@@ -3675,7 +3675,7 @@ app.post('/api/v1/pmconfig/validate', authenticate, requireRole('PM_CONFIG', 'AD
   })
 );
 
-app.get('/api/v1/pmconfig/scans/:id/photo', authenticate, requireRole('PM_CONFIG', 'ADMIN'), asyncHandler(async (req, res) => {
+app.get('/api/v1/pmconfig/scans/:id/photo', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), asyncHandler(async (req, res) => {
   const r = await pool.query('SELECT photo_path, photo_url FROM sku_validation_scans WHERE id = $1', [req.params.id]);
   if (!r.rows.length) throw new ApiError(404, 'NOT_FOUND', `Scan ${req.params.id} not found`);
   const { photo_path: key, photo_url } = r.rows[0];
@@ -3719,13 +3719,19 @@ async function fetchTodayScans(client, { window, scannedBy }) {
             v.secondary_pm_code, ms.name AS secondary_pm_name, v.secondary_pm_other,
             v.tertiary_pm_code, mt.name AS tertiary_pm_name, v.tertiary_pm_other,
             v.scanned_at, u.id AS scanned_by_id, u.name AS scanned_by_name, u.email AS scanned_by_email,
-            s.sku_name, s.packing_type
+            s.sku_name, s.packing_type,
+            s.primary_pm_code AS existing_primary_pm_code, emp.name AS existing_primary_pm_name,
+            s.secondary_pm_code AS existing_secondary_pm_code, ems.name AS existing_secondary_pm_name,
+            s.tertiary_pm_code AS existing_tertiary_pm_code, emt.name AS existing_tertiary_pm_name
      FROM sku_validation_scans v
      JOIN users u ON u.id = v.scanned_by
      LEFT JOIN sku_packaging_master s ON s.sku_code = v.sku_code
      LEFT JOIN materials mp ON mp.code = v.primary_pm_code
      LEFT JOIN materials ms ON ms.code = v.secondary_pm_code
      LEFT JOIN materials mt ON mt.code = v.tertiary_pm_code
+     LEFT JOIN materials emp ON emp.code = s.primary_pm_code
+     LEFT JOIN materials ems ON ems.code = s.secondary_pm_code
+     LEFT JOIN materials emt ON emt.code = s.tertiary_pm_code
      WHERE v.scanned_at >= $1 AND v.scanned_at < $2
        AND ($3::bigint IS NULL OR v.scanned_by = $3)
      ORDER BY v.scanned_by, v.scanned_at DESC`,
@@ -3734,7 +3740,7 @@ async function fetchTodayScans(client, { window, scannedBy }) {
   return r.rows;
 }
 
-app.get('/api/v1/pmconfig/scans/today', authenticate, requireRole('PM_CONFIG', 'ADMIN'), asyncHandler(async (req, res) => {
+app.get('/api/v1/pmconfig/scans/today', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), asyncHandler(async (req, res) => {
   const window = opsDayWindowForDisplay();
   // Only ADMIN may look at anyone else's scans (and only when they ask for
   // it via user_id) — a plain PM_CONFIG user is always pinned to their own,
@@ -3775,9 +3781,18 @@ app.get('/api/v1/pmconfig/scans/today/export.xlsx', authenticate, requireRole('A
     'EAN': r.ean || '',
     'Packing Type': r.packing_type || '',
     'Same as Bizfin': r.same_as_bizfin ? 'Yes' : 'No',
+    // Scanner-submitted value — blank when "Same as Bizfin" was ticked,
+    // since the submission didn't carry its own primary/secondary/tertiary
+    // in that case (only a correction writes those fields).
     'Primary Material': r.primary_pm_code === PM_OTHER_SENTINEL ? r.primary_pm_other : (r.primary_pm_name || ''),
     'Secondary Material': r.secondary_pm_code === PM_OTHER_SENTINEL ? r.secondary_pm_other : (r.secondary_pm_name || ''),
     'Tertiary Material': r.tertiary_pm_code === PM_OTHER_SENTINEL ? r.tertiary_pm_other : (r.tertiary_pm_name || ''),
+    // The current sku_packaging_master mapping, regardless of what was
+    // submitted — lets a reviewer compare "existing mapping" vs. what was
+    // actually confirmed/corrected on the shelf, side by side.
+    'Existing Primary Material (System)': r.existing_primary_pm_name || '',
+    'Existing Secondary Material (System)': r.existing_secondary_pm_name || '',
+    'Existing Tertiary Material (System)': r.existing_tertiary_pm_name || '',
   }));
 
   const wb = XLSX.utils.book_new();

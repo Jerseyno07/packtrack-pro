@@ -2673,6 +2673,7 @@ function AdminPanel({ token, tabOverride }) {
                     <option value="ADMIN">Admin</option>
                     <option value="PROCUREMENT">Procurement</option>
                     <option value="PM_CONFIG">PM Config</option>
+                    <option value="QC">QC</option>
                   </select>
                 </div>
               </div>
@@ -2889,6 +2890,7 @@ function AdminPanel({ token, tabOverride }) {
                 <option value="ADMIN">Admin</option>
                 <option value="PROCUREMENT">Procurement</option>
                 <option value="PM_CONFIG">PM Config</option>
+                <option value="QC">QC</option>
               </select>
             </div>
             {editUserModal.role === 'PM_STORE_EXEC' && (

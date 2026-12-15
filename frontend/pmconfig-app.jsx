@@ -314,8 +314,9 @@ function MaterialPicker({ label, required, materials, value, onChange }) {
   );
 }
 
-function ScanView({ token }) {
+function ScanView({ token, user }) {
   const api = makeApi(token);
+  const isQC = user?.role === 'QC';
   const videoRef = useRef(null);
   const [manualEan, setManualEan] = useState('');
   const [scanning, setScanning] = useState(true);
@@ -633,7 +634,7 @@ function ScanView({ token }) {
               </div>
             )}
 
-            {result.recent_scans.length > 0 && (
+            {!isQC && result.recent_scans.length > 0 && (
               <div className="bg-white rounded-xl border border-slate-200 p-4">
                 <div className="text-xs font-semibold text-slate-500 mb-2">Scan history</div>
                 <div className="space-y-1.5">
@@ -656,7 +657,7 @@ function ScanView({ token }) {
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={sameAsBizfin} onChange={(e) => setSameAsBizfin(e.target.checked)}
                     className="w-4 h-4 accent-blue-600" />
-                  <span className="text-sm font-medium text-slate-800">Same as Bizfin</span>
+                  <span className="text-sm font-medium text-slate-800">{isQC ? 'Same as Actual Mapping' : 'Same as Bizfin'}</span>
                 </label>
               )}
 
