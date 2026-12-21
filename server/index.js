@@ -3734,7 +3734,7 @@ async function fetchTodayScans(client, { window, scannedBy, roleFilter }) {
      LEFT JOIN materials emt ON emt.code = s.tertiary_pm_code
      WHERE v.scanned_at >= $1 AND v.scanned_at < $2
        AND ($3::bigint IS NULL OR v.scanned_by = $3)
-       AND ($4::text IS NULL OR u.role = $4)
+       AND ($4::text IS NULL OR u.role::text = $4)
      ORDER BY v.scanned_by, v.scanned_at DESC`,
     [window.start, window.end, scannedBy, roleFilter || null]
   );
