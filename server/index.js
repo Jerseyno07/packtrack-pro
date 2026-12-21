@@ -3712,7 +3712,7 @@ function opsDayWindowForDisplay(now = new Date()) {
 // Shared by the "today's scans" tab and its xlsx export — a non-ADMIN caller
 // is always pinned to their own scans (scannedBy forced to req.user.id by the
 // route handlers below); only ADMIN can pass scannedBy: null to see everyone.
-async function fetchTodayScans(client, { window, scannedBy }) {
+async function fetchTodayScans(client, { window, scannedBy, roleFilter }) {
   const r = await client.query(
     `SELECT v.id, v.sku_code, v.ean, v.same_as_bizfin,
             v.primary_pm_code, mp.name AS primary_pm_name, v.primary_pm_other,
@@ -3734,25 +3734,32 @@ async function fetchTodayScans(client, { window, scannedBy }) {
      LEFT JOIN materials emt ON emt.code = s.tertiary_pm_code
      WHERE v.scanned_at >= $1 AND v.scanned_at < $2
        AND ($3::bigint IS NULL OR v.scanned_by = $3)
+       AND ($4::text IS NULL OR u.role = $4)
      ORDER BY v.scanned_by, v.scanned_at DESC`,
-    [window.start, window.end, scannedBy]
+    [window.start, window.end, scannedBy, roleFilter || null]
   );
   return r.rows;
 }
 
 app.get('/api/v1/pmconfig/scans/today', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), asyncHandler(async (req, res) => {
   const window = opsDayWindowForDisplay();
-  // Only ADMIN may look at anyone else's scans (and only when they ask for
-  // it via user_id) — a plain PM_CONFIG user is always pinned to their own,
-  // regardless of what they pass.
-  const scannedBy = req.user.role === 'ADMIN'
-    ? (req.query.user_id ? Number(req.query.user_id) : null)
-    : req.user.id;
-  const rows = await fetchTodayScans(pool, { window, scannedBy });
-  res.json({ window, scans: rows, is_admin_view: req.user.role === 'ADMIN' && scannedBy === null });
+  // ADMIN may look at anyone else's scans (and only when they ask for it via
+  // user_id). QC always sees every QC user's scans today — that's the point
+  // of QC's "who scanned what" view — not just their own. A plain PM_CONFIG
+  // user is always pinned to their own, regardless of what they pass.
+  let scannedBy = null, roleFilter = null;
+  if (req.user.role === 'ADMIN') {
+    scannedBy = req.query.user_id ? Number(req.query.user_id) : null;
+  } else if (req.user.role === 'QC') {
+    roleFilter = 'QC';
+  } else {
+    scannedBy = req.user.id;
+  }
+  const rows = await fetchTodayScans(pool, { window, scannedBy, roleFilter });
+  res.json({ window, scans: rows, is_admin_view: req.user.role === 'ADMIN' && scannedBy === null, is_qc_view: req.user.role === 'QC' });
 }));
 
-app.get('/api/v1/pmconfig/scans/today/export.xlsx', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
+app.get('/api/v1/pmconfig/scans/today/export.xlsx', authenticate, requireRole('ADMIN', 'QC'), asyncHandler(async (req, res) => {
   // Admin can pick an arbitrary date/time range from the frontend's export
   // modal (start/end as UTC ISO instants, already converted client-side from
   // whatever IST wall-clock range they picked) — falls back to the live ops
@@ -3769,7 +3776,11 @@ app.get('/api/v1/pmconfig/scans/today/export.xlsx', authenticate, requireRole('A
     window = opsDayWindowForDisplay();
   }
   const scannedBy = req.query.user_id ? Number(req.query.user_id) : null;
-  const rows = await fetchTodayScans(pool, { window, scannedBy });
+  // QC's export is always scoped to QC scanners, same as their "today's
+  // scans" tab — ADMIN's export stays unrestricted (optionally pinned via
+  // user_id).
+  const roleFilter = req.user.role === 'QC' ? 'QC' : null;
+  const rows = await fetchTodayScans(pool, { window, scannedBy, roleFilter });
 
   const toIst = (d) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   const sheetRows = rows.map((r) => ({

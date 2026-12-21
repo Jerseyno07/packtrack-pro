@@ -748,11 +748,14 @@ function ScanView({ token, user }) {
 }
 
 // Per-user and (ADMIN) all-user view of the current ops day's scans, plus an
-// xlsx export — ADMIN-only, since a plain PM_CONFIG user never sees anyone
-// else's scans in the first place.
+// xlsx export + grouped "who scanned what" view — ADMIN and QC only. A plain
+// PM_CONFIG user never sees anyone else's scans in the first place, so this
+// collapses to their own single ungrouped list.
 function TodayScansView({ token, user }) {
   const api = makeApi(token);
   const isAdmin = user?.role === 'ADMIN';
+  const isQC = user?.role === 'QC';
+  const canSeeGroupsAndExport = isAdmin || isQC;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [data, setData] = useState(null); // { window, scans, is_admin_view }
@@ -833,7 +836,7 @@ function TodayScansView({ token, user }) {
           <button onClick={load} disabled={loading} className="p-2 text-slate-400 hover:text-slate-600 disabled:opacity-40" title="Refresh">
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
           </button>
-          {isAdmin && (
+          {canSeeGroupsAndExport && (
             <button onClick={openExportModal} disabled={exporting || loading || !data?.window}
               className="flex items-center gap-1.5 px-3 py-2 bg-blue-600 text-white rounded-lg text-xs font-medium disabled:opacity-40">
               {exporting ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
@@ -855,7 +858,7 @@ function TodayScansView({ token, user }) {
 
       {groups.map((g) => (
         <div key={g.email} className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-          {isAdmin && (
+          {canSeeGroupsAndExport && (
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-sm font-semibold text-slate-700 flex items-center justify-between">
               <span>{g.name}</span>
               <span className="text-xs text-slate-400 font-normal">{g.rows.length} scan{g.rows.length === 1 ? '' : 's'}</span>
@@ -953,7 +956,7 @@ export default function PMConfigApp() {
           </button>
           <button onClick={() => setTab('today')}
             className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium ${tab === 'today' ? 'bg-blue-600 text-white' : 'text-slate-500 bg-slate-100'}`}>
-            <ListChecks size={14} /> {user?.role === 'ADMIN' ? "Today's Scans (All)" : "Today's Scans"}
+            <ListChecks size={14} /> {user?.role === 'ADMIN' ? "Today's Scans (All)" : user?.role === 'QC' ? "Today's Scans (QC)" : "Today's Scans"}
           </button>
         </div>
       </div>
