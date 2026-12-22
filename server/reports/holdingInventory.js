@@ -48,17 +48,22 @@ async function getData(pool, { asOfDate, warehouseCode = PM_STORE_CODE }) {
     [audit.id]
   );
 
-  const rows = matRes.rows.map((m) => {
-    const upu = unitsPerUom(m);
-    const inventoryQty = Number(m.physical_qty) / upu;
-    const unitCost = unitCostPerUom(m);
-    const inventoryValue = inventoryQty * unitCost;
-    return {
-      skuCode: m.code, skuName: m.name, category: m.category,
-      uom: costingUom(m), inventoryQty, unitCost, inventoryValue,
-      unitsPerUom: upu, conversionBasis: conversionBasis(m),
-    };
-  });
+  const rows = matRes.rows
+    // Zero-stock materials don't belong in a *holding* inventory snapshot —
+    // nothing to hold, nothing to value — per direct instruction. Dropped
+    // before the Grand Total is computed too, so it never counts them.
+    .filter((m) => Number(m.physical_qty) !== 0)
+    .map((m) => {
+      const upu = unitsPerUom(m);
+      const inventoryQty = Number(m.physical_qty) / upu;
+      const unitCost = unitCostPerUom(m);
+      const inventoryValue = inventoryQty * unitCost;
+      return {
+        skuCode: m.code, skuName: m.name, category: m.category,
+        uom: costingUom(m), inventoryQty, unitCost, inventoryValue,
+        unitsPerUom: upu, conversionBasis: conversionBasis(m),
+      };
+    });
   // Highest-value items first — the point of a holding-inventory snapshot is
   // seeing where the money is sitting, at a glance.
   rows.sort((a, b) => b.inventoryValue - a.inventoryValue);

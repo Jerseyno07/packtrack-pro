@@ -374,7 +374,13 @@ function buildSummaryHtml(data) {
   const { headers, rows: summaryRows, opts } = summarySpec(data);
   const summaryTable = table(headers, summaryRows, opts);
 
-  const auditLabel = data.audit ? fmtDMon(data.audit.audit_date) : 'n/a';
+  // Label with the report's own asOfDate (the closing-stock date this
+  // inventory represents), not the audit's own posting date — an audit
+  // dated the morning after close (e.g. asOfDate 20-Dec, audit posted
+  // 21-Dec) made this column header read "(21-Dec)" on a report for the
+  // 20th, which looked like a date bug. The note above the Detail table
+  // already spells out the audit's real date/ref for anyone who needs it.
+  const auditLabel = data.audit ? fmtDMon(data.asOfDate) : 'n/a';
   const dayHeaders = (data.days || []).map(fmtDMon);
   const detailTable = table(
     ['SKU Name', 'Category', 'UoM', `Audit Inventory Qty (${auditLabel})`, 'Unit cost incl. GST (Rs.)', 'Inventory value (Rs.)',
