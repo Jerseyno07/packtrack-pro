@@ -1102,7 +1102,6 @@ function AdminPanel({ token, tabOverride }) {
     try {
       const fd = new FormData();
       fd.append('file', priceFile);
-      if (priceCity) fd.append('city', priceCity);
       const res = await fetch(`${BASE_URL}/api/v1/materials/price-upload`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
@@ -2032,7 +2031,7 @@ function AdminPanel({ token, tabOverride }) {
           {/* Existing materials list */}
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <div className="px-4 pt-4 pb-1 flex items-center gap-2">
-              <label className="text-xs font-medium text-slate-500">Price for city:</label>
+              <label className="text-xs font-medium text-slate-500">View price for city (the bulk upload's City Code column controls what actually gets priced, not this):</label>
               <select value={priceCity} onChange={(e) => { setPriceCity(e.target.value); fetchMaterials(e.target.value); }}
                 className="px-2 py-1.5 border border-slate-300 rounded-lg text-sm">
                 <option value="">Global / Default</option>
@@ -2076,8 +2075,7 @@ function AdminPanel({ token, tabOverride }) {
           {/* Bulk price upload */}
           <div data-tour="price-section" className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
             <h3 className="font-semibold text-slate-800">Bulk Update PM Prices</h3>
-            <p className="text-xs text-slate-500">Upload the PM cost file — required columns: <code>PackTrack Code</code>, <code>Cost per UOM mentioned</code>. <code>PackTrack Name</code>, <code>Item</code>, and <code>UOM</code> may also be present but are informational only. Every changed price is recorded below — nothing is overwritten silently.</p>
-            <p className="text-xs text-slate-500">Uploading with <span className="font-medium">{priceCity || 'Global / Default'}</span> selected above {priceCity ? `updates only ${priceCity}'s price — the global price is untouched.` : 'updates the global reference price used by every city with no override set.'}</p>
+            <p className="text-xs text-slate-500">Upload the PM cost file — required columns: <code>PackTrack Code</code>, <code>Cost per UOM mentioned</code>, and <code>City Code</code> (the PM Store's warehouse code, e.g. <code>CS-002</code> for Chennai — not a typed city name, so there's no spelling/casing variance across uploads). One file can carry rows for several cities at once. <code>PackTrack Name</code>, <code>Item</code>, and <code>UOM</code> may also be present but are informational only. Every changed price is recorded below — nothing is overwritten silently.</p>
             <div className="flex gap-2">
               <label className={`flex-1 flex items-center gap-2 px-3 py-2.5 border rounded-lg cursor-pointer text-sm ${priceFile ? 'border-green-400 bg-green-50 text-green-700' : 'border-dashed border-slate-300 text-slate-500 hover:border-blue-400'}`}>
                 <FileSpreadsheet size={15} />
@@ -2091,15 +2089,18 @@ function AdminPanel({ token, tabOverride }) {
               </button>
             </div>
             <button onClick={() => downloadCSV('pm_price_sample.csv', [
-              ['PackTrack Code', 'PackTrack Name', 'Item', 'UOM', 'Cost per UOM mentioned'],
-              ['LDPE-0912', 'LDPE 9x12', 'LDPE 9x12', 'Pcs', '1.45'],
-              ['CLNG-01', 'CLING_WRAPPING', 'Cling Wrap Roll', 'Roll', '410.64'],
+              ['PackTrack Code', 'PackTrack Name', 'Item', 'UOM', 'Cost per UOM mentioned', 'City Code'],
+              ['LDPE-0912', 'LDPE 9x12', 'LDPE 9x12', 'Pcs', '1.45', 'CS-001'],
+              ['LDPE-0912', 'LDPE 9x12', 'LDPE 9x12', 'Pcs', '1.60', 'CS-002'],
+              ['CLNG-01', 'CLING_WRAPPING', 'Cling Wrap Roll', 'Roll', '410.64', 'CS-001'],
+              ['CLNG-01', 'CLING_WRAPPING', 'Cling Wrap Roll', 'Roll', '399.00', 'CS-005'],
             ])} className="mt-1 text-xs text-blue-600 hover:underline">↓ Download sample CSV</button>
             {priceError && <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2"><AlertTriangle size={15} className="mt-0.5 flex-shrink-0" />{priceError}</div>}
             {priceResult && (
               <div className="rounded-xl border border-green-200 bg-green-50 p-4 space-y-1 text-sm">
-                <div className="flex items-center gap-2 font-semibold"><CheckCircle2 size={16} className="text-green-600" />{priceResult.updated.length} updated · {priceResult.unchanged.length} unchanged · {priceResult.notFound.length} not found</div>
+                <div className="flex items-center gap-2 font-semibold"><CheckCircle2 size={16} className="text-green-600" />{priceResult.updated.length} updated · {priceResult.unchanged.length} unchanged · {priceResult.notFound.length} not found · {priceResult.invalidCity?.length ?? 0} invalid city</div>
                 {priceResult.notFound.length > 0 && <div className="text-xs text-amber-700">Not found: {priceResult.notFound.join(', ')}</div>}
+                {priceResult.invalidCity?.length > 0 && <div className="text-xs text-amber-700">Invalid City Code: {priceResult.invalidCity.join(', ')}</div>}
               </div>
             )}
           </div>

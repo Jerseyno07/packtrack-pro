@@ -3161,36 +3161,33 @@ app.post('/api/v1/materials', authenticate, requireRole('ADMIN'), asyncHandler(a
 // ═══════════════════════════════════════════════════════════════════════════
 // MODULE: MATERIAL PRICE BULK UPLOAD + HISTORY
 // ═══════════════════════════════════════════════════════════════════════════
-// Same file format as the PM cost file already used manually for the PM
-// Store reports (see server/reports/doi.js's "Unit Cost" sheet): PackTrack
-// Code, PackTrack Name, Item, UOM, Cost per UOM mentioned. Only "PackTrack
-// Code" (→ materials.code) and "Cost per UOM mentioned" (→ master_price)
-// are actually written; Name/Item/UOM are informational, for the uploader
-// to visually confirm the row against the right material.
+// File format: PackTrack Code, PackTrack Name, Item, UOM, Cost per UOM
+// mentioned, City Code. Only "PackTrack Code" (→ materials.code), "Cost per
+// UOM mentioned" (→ material_city_prices.price), and "City Code" (→ that
+// city's PM Store warehouse code, e.g. CS-002 for Chennai) are actually
+// written; Name/Item/UOM are informational, for the uploader to visually
+// confirm the row against the right material. City Code (not a free-text
+// city name) is mandatory per row — one file can carry several cities' rows
+// at once, and keying by the PM Store's own warehouse code (rather than a
+// typed city name) rules out spelling/casing variance across uploads.
 app.post('/api/v1/materials/price-upload', authenticate, requireRole('ADMIN'), upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) throw new ApiError(400, 'FILE_REQUIRED', 'No file uploaded under field "file"');
     const rawRows = parseUploadedFile(req.file);
     if (!rawRows.length) throw new ApiError(400, 'EMPTY_FILE', 'File contains no data rows');
 
-    // Optional `city` form field — one upload = one city's price list,
-    // matching how these lists actually arrive from vendors/ops (not a
-    // per-row CSV column). Given: upserts material_city_prices and never
-    // touches materials.master_price. Omitted: unchanged existing behavior
-    // (updates the global master_price).
-    const city = req.body.city ? String(req.body.city).trim() : null;
-
     const matRows = (await pool.query('SELECT id, code, master_price FROM materials')).rows;
     const matByCode = new Map(matRows.map((r) => [r.code.toLowerCase().trim(), r]));
-    let cityPriceByMatId = new Map();
-    if (city) {
-      const cityRows = (await pool.query('SELECT material_id, price FROM material_city_prices WHERE city = $1', [city])).rows;
-      cityPriceByMatId = new Map(cityRows.map((r) => [String(r.material_id), Number(r.price)]));
-    }
+
+    const pmStoreRows = (await pool.query(`SELECT code, city FROM warehouses WHERE warehouse_type = 'PM_STORE' AND is_active`)).rows;
+    const cityByPmStoreCode = new Map(pmStoreRows.map((r) => [r.code.toLowerCase().trim(), r.city]));
+
+    const cityPriceCache = new Map(); // city -> Map(material_id -> price), loaded lazily per city seen
 
     const updated = [];
     const unchanged = [];
     const notFound = [];
+    const invalidCity = [];
 
     const client = await pool.connect();
     try {
@@ -3198,41 +3195,37 @@ app.post('/api/v1/materials/price-upload', authenticate, requireRole('ADMIN'), u
       for (const row of rawRows) {
         const code = String(row['packtrack_code'] ?? row['pm_code'] ?? '').trim();
         const priceRaw = row['cost_per_uom_mentioned'] ?? row['cost_per_uom'];
+        const pmStoreCode = String(row['city_code'] ?? '').trim();
         if (!code || priceRaw === '' || priceRaw === null || priceRaw === undefined) continue;
         const newPrice = Number(priceRaw);
         if (Number.isNaN(newPrice)) continue;
 
+        if (!pmStoreCode) { invalidCity.push(`${code} (no City Code given)`); continue; }
+        const city = cityByPmStoreCode.get(pmStoreCode.toLowerCase());
+        if (!city) { invalidCity.push(`${code} (unknown City Code "${pmStoreCode}")`); continue; }
+
         const mat = matByCode.get(code.toLowerCase());
         if (!mat) { notFound.push(code); continue; }
 
-        if (city) {
-          const oldPrice = cityPriceByMatId.has(String(mat.id)) ? cityPriceByMatId.get(String(mat.id)) : null;
-          if (oldPrice === newPrice) { unchanged.push(code); continue; }
-
-          await client.query(
-            `INSERT INTO material_price_history (material_id, material_code, old_price, new_price, changed_by, source_file, city) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-            [mat.id, mat.code, oldPrice ?? Number(mat.master_price), newPrice, req.user.id, req.file.originalname, city]
-          );
-          await client.query(
-            `INSERT INTO material_city_prices (city, material_id, price, updated_by) VALUES ($1,$2,$3,$4)
-             ON CONFLICT (city, material_id) DO UPDATE SET price = $3, updated_by = $4, updated_at = now()`,
-            [city, mat.id, newPrice, req.user.id]
-          );
-          cityPriceByMatId.set(String(mat.id), newPrice); // keep in-memory map correct if the file repeats a code
-          updated.push(code);
-          continue;
+        if (!cityPriceCache.has(city)) {
+          const cityRows = (await client.query('SELECT material_id, price FROM material_city_prices WHERE city = $1', [city])).rows;
+          cityPriceCache.set(city, new Map(cityRows.map((r) => [String(r.material_id), Number(r.price)])));
         }
-
-        const oldPrice = Number(mat.master_price);
-        if (oldPrice === newPrice) { unchanged.push(code); continue; }
+        const cityPriceByMatId = cityPriceCache.get(city);
+        const oldPrice = cityPriceByMatId.has(String(mat.id)) ? cityPriceByMatId.get(String(mat.id)) : null;
+        if (oldPrice === newPrice) { unchanged.push(`${code} (${city})`); continue; }
 
         await client.query(
-          `INSERT INTO material_price_history (material_id, material_code, old_price, new_price, changed_by, source_file) VALUES ($1,$2,$3,$4,$5,$6)`,
-          [mat.id, mat.code, oldPrice, newPrice, req.user.id, req.file.originalname]
+          `INSERT INTO material_price_history (material_id, material_code, old_price, new_price, changed_by, source_file, city) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [mat.id, mat.code, oldPrice ?? Number(mat.master_price), newPrice, req.user.id, req.file.originalname, city]
         );
-        await client.query(`UPDATE materials SET master_price = $1 WHERE id = $2`, [newPrice, mat.id]);
-        mat.master_price = newPrice; // keep in-memory map correct if the file repeats a code
-        updated.push(code);
+        await client.query(
+          `INSERT INTO material_city_prices (city, material_id, price, updated_by) VALUES ($1,$2,$3,$4)
+           ON CONFLICT (city, material_id) DO UPDATE SET price = $3, updated_by = $4, updated_at = now()`,
+          [city, mat.id, newPrice, req.user.id]
+        );
+        cityPriceByMatId.set(String(mat.id), newPrice); // keep in-memory map correct if the file repeats a code+city
+        updated.push(`${code} (${city})`);
       }
       await client.query('COMMIT');
     } catch (e) {
@@ -3242,8 +3235,8 @@ app.post('/api/v1/materials/price-upload', authenticate, requireRole('ADMIN'), u
       client.release();
     }
 
-    await writeAudit(pool, { userId: req.user.id, action: 'MATERIAL_PRICE_UPLOADED', entityTable: 'materials', entityId: 0, detail: { updated: updated.length, unchanged: unchanged.length, not_found: notFound.length, source_file: req.file.originalname, city: city || null } });
-    res.status(201).json({ updated, unchanged, notFound });
+    await writeAudit(pool, { userId: req.user.id, action: 'MATERIAL_PRICE_UPLOADED', entityTable: 'materials', entityId: 0, detail: { updated: updated.length, unchanged: unchanged.length, not_found: notFound.length, invalid_city: invalidCity.length, source_file: req.file.originalname } });
+    res.status(201).json({ updated, unchanged, notFound, invalidCity });
   })
 );
 
