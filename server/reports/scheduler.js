@@ -31,7 +31,26 @@ function registerReportCrons(pool, mailer) {
     runReport(pool, mailer, 'auditLoss', { recipients: recipients.auditLoss }).catch((e) => console.error('[reports/scheduler] auditLoss run failed:', e.message));
   }, { timezone: 'Asia/Kolkata' });
 
-  console.log(`[reports/scheduler] Report crons registered (12:00 IST daily: doi, variance [${mailEnabled ? 'mail+Slack' : 'Slack-only'}]; Fri 12:00 IST: auditLoss).`);
+  // Holding Inventory — runs once per active PM Store city except Bangalore
+  // (BLR already gets the full DOI report, which carries its own inventory
+  // value numbers; per direct instruction, Holding Inventory is for every
+  // other city instead of duplicating BLR). City list is looked up live, not
+  // hardcoded, so a new PM Store city picks this up automatically.
+  cron.schedule('0 12 * * *', async () => {
+    try {
+      const whRes = await pool.query(
+        `SELECT code FROM warehouses WHERE warehouse_type = 'PM_STORE' AND is_active AND city != 'Bangalore' AND city != 'Test'`
+      );
+      for (const { code } of whRes.rows) {
+        runReport(pool, mailer, 'holdingInventory', { recipients: recipients.holdingInventory, warehouseCode: code })
+          .catch((e) => console.error(`[reports/scheduler] holdingInventory run failed for ${code}:`, e.message));
+      }
+    } catch (e) {
+      console.error('[reports/scheduler] holdingInventory city lookup failed:', e.message);
+    }
+  }, { timezone: 'Asia/Kolkata' });
+
+  console.log(`[reports/scheduler] Report crons registered (12:00 IST daily: doi, variance [${mailEnabled ? 'mail+Slack' : 'Slack-only'}], holdingInventory [all PM Store cities except Bangalore]; Fri 12:00 IST: auditLoss).`);
 }
 
 module.exports = { registerReportCrons };

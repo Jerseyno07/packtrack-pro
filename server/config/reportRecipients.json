@@ -1,4 +1,12 @@
 {
+  "holdingInventory": {
+    "to": [
+      "aranyanandi@ninjacart.com",
+      "vishalb@ninjacart.com",
+      "umeshjampani@ninjacart.com"
+    ],
+    "cc": []
+  },
   "variance": {
     "to": [
       "sushil@ninjacart.com",

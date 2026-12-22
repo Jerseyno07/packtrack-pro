@@ -108,14 +108,20 @@ function textLines(lines, { marginBottom = 0, marginTop = 0 } = {}) {
 }
 
 // introLines: array of plain sentence strings (no <p> wrapper).
-function wrapEmail({ introLines, bodyHtml, guideUrl }) {
+// skipGreeting: drop the "Hi all," + introLines block entirely (still shows
+// the guide line, if any) — per direct instruction for the DOI report only,
+// to avoid its email duplicating the new, separately-worded Holding
+// Inventory report's own "Hi all, PFB..." opening.
+function wrapEmail({ introLines, bodyHtml, guideUrl, skipGreeting = false }) {
   const guideLine = guideUrl
     ? `Refer to <a href="${guideUrl}" style="color:#1155CC;">this guide</a> for instructions on reading the report.`
     : '';
-  const topLines = ['Hi all,', ...introLines, ...(guideLine ? [guideLine] : [])];
+  const topLines = skipGreeting
+    ? (guideLine ? [guideLine] : [])
+    : ['Hi all,', ...introLines, ...(guideLine ? [guideLine] : [])];
   const bottomLines = ['Reach out if there are any queries.', 'With regards,', 'PackTrack Pro (automated)'];
   return `<div style="font-family:Arial,sans-serif;font-size:13.5px;color:#222;">
-  ${textLines(topLines, { marginBottom: 16 })}
+  ${topLines.length ? textLines(topLines, { marginBottom: 16 }) : ''}
   ${bodyHtml}
   ${textLines(bottomLines, { marginTop: 16 })}
 </div>`;

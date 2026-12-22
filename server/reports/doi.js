@@ -396,18 +396,16 @@ function buildSummaryHtml(data) {
     }
   );
 
-  const introLines = [
-    'PFB the daily Holding Inventory report for the Central PM Store in QuickCom BLR.',
-    'This report tracks the current PM Store Inventory value and estimated Days of Inventory (DOI) based on a rolling 7-day average daily consumption, to identify stock-outs, critical shortages, and non-moving packing materials.',
-  ];
-
   const bodyHtml = `
   ${sectionTitle('Summary')}
   ${summaryTable}
   ${sectionTitle('Detail')}
   ${detailTable}`;
 
-  return wrapEmail({ introLines, bodyHtml, guideUrl: GUIDE_URL });
+  // skipGreeting: per direct instruction, the top "Hi all, PFB..." block is
+  // dropped from this report's email — the separate, newer Holding Inventory
+  // report now owns that framing/wording instead.
+  return wrapEmail({ bodyHtml, guideUrl: GUIDE_URL, skipGreeting: true });
 }
 
 // Slack version of the same Summary table (detail stays in the attached

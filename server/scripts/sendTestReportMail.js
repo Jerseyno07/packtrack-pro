@@ -6,7 +6,7 @@
 // the existing public R2 bucket pattern (uploadPmconfigPhoto in index.js) to
 // get a public attachment link, since that workflow requires one.
 //
-// Usage: node scripts/sendTestReportMail.js <reportKey> <date> <to,comma,separated>
+// Usage: node scripts/sendTestReportMail.js <reportKey> <date> <to,comma,separated> [warehouseCode]
 
 require('dotenv').config();
 const crypto = require('crypto');
@@ -56,13 +56,13 @@ async function sendViaWorkflow({ to, subject, html, attachmentUrl }) {
 }
 
 async function main() {
-  const [reportKey, date, toCsv] = process.argv.slice(2);
+  const [reportKey, date, toCsv, warehouseCode] = process.argv.slice(2);
   if (!reportKey || !date || !toCsv) {
-    console.error('Usage: node scripts/sendTestReportMail.js <reportKey> <date> <to,comma,separated>');
+    console.error('Usage: node scripts/sendTestReportMail.js <reportKey> <date> <to,comma,separated> [warehouseCode]');
     process.exit(1);
   }
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-  const { subject, html, attachments } = await generate(pool, reportKey, { asOfDate: date });
+  const { subject, html, attachments } = await generate(pool, reportKey, { asOfDate: date, warehouseCode });
   const file = attachments[0];
   const key = `test-reports/${Date.now()}-${file.filename}`;
   const url = await uploadPublic(key, file.buffer);

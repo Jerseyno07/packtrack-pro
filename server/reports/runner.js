@@ -6,15 +6,20 @@ const { generate } = require('./reportService');
 const { previousOpsDay, PM_STORE_CODE } = require('../config/pmStoreFacilities');
 const { sendFilesToSlack, getCityChannelMap } = require('../cron/slackReports');
 
-async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients, mailEnabled = true, channelIdOverride = null } = {}) {
+async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, recipients, mailEnabled = true, channelIdOverride = null, warehouseCode = null } = {}) {
   const date = asOfDate || previousOpsDay();
   const start = Date.now();
+  // A report that runs once per city (e.g. holdingInventory) needs its own
+  // report_runs row per city, not one shared row that the second city's run
+  // would collide with under the (report_key, report_date, dry_run) unique
+  // constraint — fold warehouseCode into the key used for that check.
+  const runKey = warehouseCode ? `${reportKey}:${warehouseCode}` : reportKey;
 
   let runId;
   try {
     const ins = await pool.query(
       `INSERT INTO report_runs (report_key, report_date, status, dry_run) VALUES ($1,$2,'RUNNING',$3) RETURNING id`,
-      [reportKey, date, dryRun]
+      [runKey, date, dryRun]
     );
     runId = ins.rows[0].id;
   } catch (e) {
@@ -25,7 +30,7 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
   }
 
   try {
-    const { subject, html, slackImages, attachments } = await generate(pool, reportKey, { asOfDate: date });
+    const { subject, html, slackImages, attachments } = await generate(pool, reportKey, { asOfDate: date, warehouseCode });
     const to = recipients?.to;
     const cc = recipients?.cc;
     if (mailEnabled) {
@@ -46,7 +51,7 @@ async function runReport(pool, mailer, reportKey, { asOfDate, dryRun = false, re
       let channelId = channelIdOverride;
       let city = null;
       if (!channelId) {
-        const whRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [PM_STORE_CODE]);
+        const whRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [warehouseCode || PM_STORE_CODE]);
         city = whRes.rows[0]?.city;
         const channelMap = await getCityChannelMap();
         channelId = city && channelMap.get(city);

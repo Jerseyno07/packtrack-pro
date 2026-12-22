@@ -23,11 +23,13 @@ function registerReportRoutes(app, { pool, authenticate, requireRole, asyncHandl
   app.post('/api/reports/:key/run', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
     const { key } = req.params;
     const dryRun = req.query.dryRun === 'true';
-    const { date, channel_id: channelIdOverride } = req.query;
+    const { date, channel_id: channelIdOverride, warehouse_code: warehouseCode } = req.query;
     // channel_id lets ADMIN redirect the Slack post to any channel for
     // manual testing (e.g. verifying a rendering fix) without touching the
     // report's real city routing — mailer stays LogMailer regardless either way.
-    const result = await runReport(pool, defaultMailer, key, { asOfDate: date, dryRun, channelIdOverride });
+    // warehouse_code lets ADMIN manually fire a per-city report (e.g.
+    // holdingInventory) for a specific PM Store instead of the default one.
+    const result = await runReport(pool, defaultMailer, key, { asOfDate: date, dryRun, channelIdOverride, warehouseCode });
     res.json(result);
   }));
 }
