@@ -207,15 +207,15 @@ export default function AuditScreen({ token, warehouseId }) {
   // ── Confirmation modal ──────────────────────────────────────────────────────
   const ConfirmModal = confirmOpen && (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 flex-shrink-0">
           <div className="font-semibold text-slate-900">Confirm Audit Submission</div>
           <button onClick={() => setConfirmOpen(false)} className="text-slate-400 hover:text-slate-600">
             <X size={18} />
           </button>
         </div>
 
-        <div className="px-5 py-4 space-y-3">
+        <div className="px-5 py-4 space-y-3 overflow-y-auto flex-1 min-h-0">
           {diffs.length === 0 ? (
             <p className="text-sm text-slate-600">No differences found — all physical counts match system quantities.</p>
           ) : (
@@ -259,7 +259,7 @@ export default function AuditScreen({ token, warehouseId }) {
           <p className="text-xs text-slate-400">Items with no difference will be recorded but will not create ledger adjustments.</p>
         </div>
 
-        <div className="flex gap-3 px-5 py-4 border-t border-slate-100">
+        <div className="flex gap-3 px-5 py-4 border-t border-slate-100 flex-shrink-0">
           <button
             onClick={() => setConfirmOpen(false)}
             className="flex-1 py-2.5 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50"
