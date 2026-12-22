@@ -1671,7 +1671,21 @@ app.post('/api/v1/goods-receipts/adhoc', authenticate, requireRole('PM_STORE_EXE
       // No PO to snapshot a price from, and no operator-entered price for this
       // type — master_price is the best available reference cost so this
       // receipt doesn't drag the material's weighted-average cost to zero.
-      const items = d.items.map((item) => ({ ...item, unit_price: Number(matMap.get(item.material_id).master_price) || 0 }));
+      // Prefers this warehouse's city-specific price override, if one exists.
+      const grnWhRes = await pool.query('SELECT city FROM warehouses WHERE id = $1', [warehouseId]);
+      const grnCity = grnWhRes.rows[0]?.city;
+      let cityPriceByMatId = new Map();
+      if (grnCity) {
+        const cityPriceRows = (await pool.query(
+          'SELECT material_id, price FROM material_city_prices WHERE city = $1 AND material_id = ANY($2)',
+          [grnCity, materialIds]
+        )).rows;
+        cityPriceByMatId = new Map(cityPriceRows.map((r) => [Number(r.material_id), Number(r.price)]));
+      }
+      const items = d.items.map((item) => ({
+        ...item,
+        unit_price: cityPriceByMatId.get(item.material_id) ?? (Number(matMap.get(item.material_id).master_price) || 0),
+      }));
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
@@ -3106,7 +3120,20 @@ app.get('/api/v1/warehouses', authenticate, asyncHandler(async (req, res) => {
 
 app.get('/api/v1/materials', authenticate, asyncHandler(async (req, res) => {
   const r = await pool.query('SELECT id, code, name, category, unit, master_price, meters_per_unit, stickers_per_roll, consumption_rate, pieces_per_kg FROM materials WHERE is_active ORDER BY code');
-  res.json({ data: r.rows });
+  // ?city= overlays that city's material_city_prices override onto
+  // master_price (falls back to the global price when no override exists)
+  // — lets the Admin Portal show "what this city actually pays" per material.
+  const { city } = req.query;
+  let data = r.rows;
+  if (city) {
+    const overrideRes = await pool.query(
+      `SELECT material_id, price FROM material_city_prices WHERE city = $1`,
+      [city]
+    );
+    const overrideById = new Map(overrideRes.rows.map((row) => [String(row.material_id), Number(row.price)]));
+    data = data.map((m) => (overrideById.has(String(m.id)) ? { ...m, master_price: overrideById.get(String(m.id)), city_price: true } : { ...m, city_price: false }));
+  }
+  res.json({ data });
 }));
 
 app.post('/api/v1/materials', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
@@ -3146,8 +3173,20 @@ app.post('/api/v1/materials/price-upload', authenticate, requireRole('ADMIN'), u
     const rawRows = parseUploadedFile(req.file);
     if (!rawRows.length) throw new ApiError(400, 'EMPTY_FILE', 'File contains no data rows');
 
+    // Optional `city` form field — one upload = one city's price list,
+    // matching how these lists actually arrive from vendors/ops (not a
+    // per-row CSV column). Given: upserts material_city_prices and never
+    // touches materials.master_price. Omitted: unchanged existing behavior
+    // (updates the global master_price).
+    const city = req.body.city ? String(req.body.city).trim() : null;
+
     const matRows = (await pool.query('SELECT id, code, master_price FROM materials')).rows;
     const matByCode = new Map(matRows.map((r) => [r.code.toLowerCase().trim(), r]));
+    let cityPriceByMatId = new Map();
+    if (city) {
+      const cityRows = (await pool.query('SELECT material_id, price FROM material_city_prices WHERE city = $1', [city])).rows;
+      cityPriceByMatId = new Map(cityRows.map((r) => [String(r.material_id), Number(r.price)]));
+    }
 
     const updated = [];
     const unchanged = [];
@@ -3165,6 +3204,24 @@ app.post('/api/v1/materials/price-upload', authenticate, requireRole('ADMIN'), u
 
         const mat = matByCode.get(code.toLowerCase());
         if (!mat) { notFound.push(code); continue; }
+
+        if (city) {
+          const oldPrice = cityPriceByMatId.has(String(mat.id)) ? cityPriceByMatId.get(String(mat.id)) : null;
+          if (oldPrice === newPrice) { unchanged.push(code); continue; }
+
+          await client.query(
+            `INSERT INTO material_price_history (material_id, material_code, old_price, new_price, changed_by, source_file, city) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [mat.id, mat.code, oldPrice ?? Number(mat.master_price), newPrice, req.user.id, req.file.originalname, city]
+          );
+          await client.query(
+            `INSERT INTO material_city_prices (city, material_id, price, updated_by) VALUES ($1,$2,$3,$4)
+             ON CONFLICT (city, material_id) DO UPDATE SET price = $3, updated_by = $4, updated_at = now()`,
+            [city, mat.id, newPrice, req.user.id]
+          );
+          cityPriceByMatId.set(String(mat.id), newPrice); // keep in-memory map correct if the file repeats a code
+          updated.push(code);
+          continue;
+        }
 
         const oldPrice = Number(mat.master_price);
         if (oldPrice === newPrice) { unchanged.push(code); continue; }
@@ -3185,18 +3242,23 @@ app.post('/api/v1/materials/price-upload', authenticate, requireRole('ADMIN'), u
       client.release();
     }
 
-    await writeAudit(pool, { userId: req.user.id, action: 'MATERIAL_PRICE_UPLOADED', entityTable: 'materials', entityId: 0, detail: { updated: updated.length, unchanged: unchanged.length, not_found: notFound.length, source_file: req.file.originalname } });
+    await writeAudit(pool, { userId: req.user.id, action: 'MATERIAL_PRICE_UPLOADED', entityTable: 'materials', entityId: 0, detail: { updated: updated.length, unchanged: unchanged.length, not_found: notFound.length, source_file: req.file.originalname, city: city || null } });
     res.status(201).json({ updated, unchanged, notFound });
   })
 );
 
 app.get('/api/v1/materials/price-history', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
-  const { material_id } = req.query;
+  const { material_id, city } = req.query;
   const params = [];
-  let where = '';
-  if (material_id) { params.push(material_id); where = `WHERE h.material_id = $${params.length}`; }
+  const conditions = [];
+  if (material_id) { params.push(material_id); conditions.push(`h.material_id = $${params.length}`); }
+  // city omitted -> every row (global + every city); city given -> that
+  // city's changes only. There's no "global-only" filter value since the
+  // UI always shows a City column instead of needing to isolate NULLs.
+  if (city) { params.push(city); conditions.push(`h.city = $${params.length}`); }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const r = await pool.query(
-    `SELECT h.id, h.material_id, h.material_code, h.old_price, h.new_price, h.source_file, h.created_at,
+    `SELECT h.id, h.material_id, h.material_code, h.old_price, h.new_price, h.source_file, h.created_at, h.city,
             u.name AS changed_by_name
        FROM material_price_history h
        LEFT JOIN users u ON u.id = h.changed_by

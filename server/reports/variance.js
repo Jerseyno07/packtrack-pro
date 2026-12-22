@@ -6,7 +6,7 @@
 // Audit Loss, which also match the sent email content, not every helper tab).
 
 const { PM_STORE_CODE, BLR_FACILITY_CODES } = require('../config/pmStoreFacilities');
-const { unitsPerUom, costingUom, unitCostPerUom, fmtDbDate } = require('./materialCost');
+const { unitsPerUom, costingUom, unitCostPerUom, fmtDbDate, cityPriceMap, withCityPrices } = require('./materialCost');
 const { fmtDMon, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
 const { renderTableImage } = require('./tableImage');
 
@@ -123,7 +123,11 @@ async function getData(pool, { asOfDate }) {
        FROM materials WHERE code = ANY($1)`,
     [[...activeCodes]]
   );
-  const materials = matRes.rows;
+  // This report is BLR-pilot-only (PM_STORE_CODE/BLR_FACILITY_CODES above) —
+  // resolve PM_STORE_CODE's own city so a Bangalore price override applies.
+  const pmStoreWhRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [PM_STORE_CODE]);
+  const cityPrices = await cityPriceMap(pool, pmStoreWhRes.rows[0]?.city);
+  const materials = withCityPrices(matRes.rows, cityPrices);
 
   const rows = materials.map((m) => {
     const issuedQtyBase = issuedByCode.get(m.code) || 0;

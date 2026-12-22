@@ -5,7 +5,7 @@
 // value", for every material in the latest audit. Built so it can run per
 // PM Store city (warehouseCode), not hardcoded to Bangalore like doi.js is.
 
-const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate } = require('./materialCost');
+const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate, cityPriceMap, withCityPrices } = require('./materialCost');
 const { fmtDMon, fmtMoney, fmtNum, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
 const { renderTableImage } = require('./tableImage');
 const { PM_STORE_CODE } = require('../config/pmStoreFacilities');
@@ -48,7 +48,8 @@ async function getData(pool, { asOfDate, warehouseCode = PM_STORE_CODE }) {
     [audit.id]
   );
 
-  const rows = matRes.rows
+  const cityPrices = await cityPriceMap(pool, warehouse.city);
+  const rows = withCityPrices(matRes.rows, cityPrices)
     // Zero-stock materials don't belong in a *holding* inventory snapshot —
     // nothing to hold, nothing to value — per direct instruction. Dropped
     // before the Grand Total is computed too, so it never counts them.

@@ -2,7 +2,7 @@
 // Layout mirrors "31st Oct - DOI.xlsx" — sheets: Summary, PM Store SKU DOI, Unit Cost.
 
 const { PM_STORE_CODE, BLR_FACILITY_CODES } = require('../config/pmStoreFacilities');
-const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate } = require('./materialCost');
+const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate, cityPriceMap, withCityPrices } = require('./materialCost');
 const { fmtDMon, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
 const { renderTableImage } = require('./tableImage');
 
@@ -155,7 +155,14 @@ async function getData(pool, { asOfDate }) {
     issuesByMaterialDay.get(code)[String(r.issue_date).slice(0, 10)] = Number(r.qty);
   }
 
-  const rows = matRes.rows.map((m) => {
+  // This report is hardcoded to PM_STORE_CODE (Bangalore) — resolve that
+  // warehouse's city so a Bangalore-specific price override (if any) is
+  // used instead of silently assuming the global master_price is Bangalore's.
+  const pmStoreWhRes = await pool.query('SELECT city FROM warehouses WHERE code = $1', [PM_STORE_CODE]);
+  const cityPrices = await cityPriceMap(pool, pmStoreWhRes.rows[0]?.city);
+  const pricedMatRows = withCityPrices(matRes.rows, cityPrices);
+
+  const rows = pricedMatRows.map((m) => {
     const dailyIssueBase = issuesByMaterialDay.get(m.code) || {};
     const dailyIssuesBase = days.map((d) => dailyIssueBase[d] || 0);
     return computeRow(m, Number(m.physical_qty), dailyIssuesBase);

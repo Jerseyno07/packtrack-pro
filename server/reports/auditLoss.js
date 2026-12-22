@@ -10,7 +10,7 @@
 // used as a fallback opening.
 
 const { PM_STORE_CODE } = require('../config/pmStoreFacilities');
-const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate } = require('./materialCost');
+const { unitsPerUom, costingUom, conversionBasis, unitCostPerUom, fmtDbDate, cityPriceMap, withCityPrices } = require('./materialCost');
 const { fmtDMonY, fmtDMon, fmtIstDateTime, fmtNum, fmtMoney, table, textTable, sectionTitle, wrapEmail, COLOR, GUIDE_URL } = require('./emailTemplate');
 const { renderTableImage } = require('./tableImage');
 
@@ -45,8 +45,9 @@ function previousWeekRange(asOfDate) {
 async function getData(pool, { asOfDate }) {
   const { weekStart, weekEnd } = previousWeekRange(asOfDate);
 
-  const whRes = await pool.query(`SELECT id FROM warehouses WHERE code = $1`, [PM_STORE_CODE]);
+  const whRes = await pool.query(`SELECT id, city FROM warehouses WHERE code = $1`, [PM_STORE_CODE]);
   const warehouseId = whRes.rows[0]?.id;
+  const warehouseCity = whRes.rows[0]?.city;
 
   const auditsRes = await pool.query(
     `SELECT id, audit_ref, audit_date::text AS audit_date, created_at FROM audit_entries
@@ -60,7 +61,8 @@ async function getData(pool, { asOfDate }) {
     `SELECT id, code, name, category, unit, master_price, meters_per_unit, stickers_per_roll, pieces_per_kg
        FROM materials WHERE is_active ORDER BY code`
   );
-  const materials = matRes.rows;
+  const cityPrices = await cityPriceMap(pool, warehouseCity);
+  const materials = withCityPrices(matRes.rows, cityPrices);
 
   const inwardRows = [];
   const issueRows = [];

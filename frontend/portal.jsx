@@ -851,6 +851,10 @@ function AdminPanel({ token, tabOverride }) {
   const [priceHistory, setPriceHistory] = useState([]);
 
   const [allMaterials, setAllMaterials] = useState([]);
+  // '' = Global/Default price (today's behavior); a city name = that city's
+  // effective (override-or-global) price, both for the materials list and
+  // for scoping the next bulk price upload.
+  const [priceCity, setPriceCity] = useState('');
   const [matForm, setMatForm] = useState({ name: '', category: '', unit: 'Pcs', master_price: '', meters_per_unit: '', stickers_per_roll: '', consumption_rate: '', pieces_per_kg: '' });
   const [matSaving, setMatSaving] = useState(false);
   const [matError, setMatError] = useState('');
@@ -1034,9 +1038,10 @@ function AdminPanel({ token, tabOverride }) {
     finally { setConsumptionLoading(false); }
   }, [token]);
 
-  async function fetchMaterials() {
+  async function fetchMaterials(city = priceCity) {
     try {
-      const res = await fetch(`${BASE_URL}/api/v1/materials`, { headers: hdrs });
+      const qs = city ? `?city=${encodeURIComponent(city)}` : '';
+      const res = await fetch(`${BASE_URL}/api/v1/materials${qs}`, { headers: hdrs });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message || 'Failed');
       setAllMaterials(data.data ?? []);
@@ -1097,6 +1102,7 @@ function AdminPanel({ token, tabOverride }) {
     try {
       const fd = new FormData();
       fd.append('file', priceFile);
+      if (priceCity) fd.append('city', priceCity);
       const res = await fetch(`${BASE_URL}/api/v1/materials/price-upload`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
@@ -1428,7 +1434,7 @@ function AdminPanel({ token, tabOverride }) {
   useEffect(() => { fetchOverview(); }, [fetchOverview]);
   useEffect(() => { if (tab === 'overview') fetchDashboard(); }, [tab, fetchDashboard]);
   useEffect(() => { if (tab === 'audit') fetchAuditLog(1); }, [tab, fetchAuditLog]);
-  useEffect(() => { if (tab === 'materials') { fetchMaterials(); fetchPriceHistory(); } }, [tab]);
+  useEffect(() => { if (tab === 'materials') { fetchMaterials(); fetchPriceHistory(); fetchPmStoreWarehouses(); } }, [tab]);
   useEffect(() => { if (tab === 'consumption') { fetchConsumptionRuns(); fetchFacilityWarehouses(); } }, [tab, fetchConsumptionRuns]);
 
   // Poll while progress modal is open; when run reaches PENDING_REVIEW, fetch summary
@@ -2025,6 +2031,14 @@ function AdminPanel({ token, tabOverride }) {
 
           {/* Existing materials list */}
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <div className="px-4 pt-4 pb-1 flex items-center gap-2">
+              <label className="text-xs font-medium text-slate-500">Price for city:</label>
+              <select value={priceCity} onChange={(e) => { setPriceCity(e.target.value); fetchMaterials(e.target.value); }}
+                className="px-2 py-1.5 border border-slate-300 rounded-lg text-sm">
+                <option value="">Global / Default</option>
+                {[...new Set(pmStoreWarehouses.map((w) => w.city).filter(Boolean))].sort().map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
                 <tr>
@@ -2032,17 +2046,24 @@ function AdminPanel({ token, tabOverride }) {
                   <th className="px-4 py-2.5 text-left">Name</th>
                   <th className="px-4 py-2.5 text-left">Category</th>
                   <th className="px-4 py-2.5 text-left">Unit</th>
+                  <th className="px-4 py-2.5 text-left">Price (₹)</th>
                   <th className="px-4 py-2.5 text-left">Roll / Conversion</th>
                 </tr>
               </thead>
               <tbody>
-                {allMaterials.length === 0 && <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-400">Loading…</td></tr>}
+                {allMaterials.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-400">Loading…</td></tr>}
                 {allMaterials.map((m) => (
                   <tr key={m.id} className="border-t border-slate-100 hover:bg-slate-50">
                     <td className="px-4 py-2.5 font-mono text-xs text-slate-700">{m.code}</td>
                     <td className="px-4 py-2.5 text-slate-800">{m.name}</td>
                     <td className="px-4 py-2.5 text-slate-500 text-xs">{m.category ?? '—'}</td>
                     <td className="px-4 py-2.5 text-slate-600">{m.unit}</td>
+                    <td className="px-4 py-2.5 text-slate-700">
+                      ₹{m.master_price}
+                      {priceCity && (m.city_price
+                        ? <span className="ml-1.5 text-[10px] text-blue-600 bg-blue-50 px-1 py-0.5 rounded">{priceCity}</span>
+                        : <span className="ml-1.5 text-[10px] text-slate-400">(global)</span>)}
+                    </td>
                     <td className="px-4 py-2.5 text-xs text-slate-500">
                       {m.meters_per_unit ? `${m.meters_per_unit} m/roll · ${m.consumption_rate ?? '?'} m/unit` : m.stickers_per_roll ? `${m.stickers_per_roll} stickers/roll` : m.pieces_per_kg ? `${m.pieces_per_kg} pcs/kg` : '—'}
                     </td>
@@ -2056,6 +2077,7 @@ function AdminPanel({ token, tabOverride }) {
           <div data-tour="price-section" className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
             <h3 className="font-semibold text-slate-800">Bulk Update PM Prices</h3>
             <p className="text-xs text-slate-500">Upload the PM cost file — required columns: <code>PackTrack Code</code>, <code>Cost per UOM mentioned</code>. <code>PackTrack Name</code>, <code>Item</code>, and <code>UOM</code> may also be present but are informational only. Every changed price is recorded below — nothing is overwritten silently.</p>
+            <p className="text-xs text-slate-500">Uploading with <span className="font-medium">{priceCity || 'Global / Default'}</span> selected above {priceCity ? `updates only ${priceCity}'s price — the global price is untouched.` : 'updates the global reference price used by every city with no override set.'}</p>
             <div className="flex gap-2">
               <label className={`flex-1 flex items-center gap-2 px-3 py-2.5 border rounded-lg cursor-pointer text-sm ${priceFile ? 'border-green-400 bg-green-50 text-green-700' : 'border-dashed border-slate-300 text-slate-500 hover:border-blue-400'}`}>
                 <FileSpreadsheet size={15} />
@@ -2089,6 +2111,7 @@ function AdminPanel({ token, tabOverride }) {
               <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
                 <tr>
                   <th className="px-4 py-2.5 text-left">Code</th>
+                  <th className="px-4 py-2.5 text-left">City</th>
                   <th className="px-4 py-2.5 text-left">Old Price</th>
                   <th className="px-4 py-2.5 text-left">New Price</th>
                   <th className="px-4 py-2.5 text-left">Changed By</th>
@@ -2097,10 +2120,11 @@ function AdminPanel({ token, tabOverride }) {
                 </tr>
               </thead>
               <tbody>
-                {priceHistory.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-400">No price changes recorded yet.</td></tr>}
+                {priceHistory.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">No price changes recorded yet.</td></tr>}
                 {priceHistory.map((h) => (
                   <tr key={h.id} className="border-t border-slate-100 hover:bg-slate-50">
                     <td className="px-4 py-2.5 font-mono text-xs text-slate-700">{h.material_code}</td>
+                    <td className="px-4 py-2.5 text-xs text-slate-500">{h.city || 'Global'}</td>
                     <td className="px-4 py-2.5 text-slate-500">₹{h.old_price}</td>
                     <td className="px-4 py-2.5 text-slate-800 font-medium">₹{h.new_price}</td>
                     <td className="px-4 py-2.5 text-slate-600">{h.changed_by_name ?? '—'}</td>
