@@ -860,6 +860,13 @@ function AdminPanel({ token, tabOverride }) {
   const [matError, setMatError] = useState('');
   const [matSuccess, setMatSuccess] = useState('');
 
+  const [scanCycle, setScanCycle] = useState(null); // { days, anchor_date }
+  const [scanCycleFile, setScanCycleFile] = useState(null);
+  const [scanCycleAnchorDate, setScanCycleAnchorDate] = useState('');
+  const [scanCycleUploading, setScanCycleUploading] = useState(false);
+  const [scanCycleError, setScanCycleError] = useState('');
+  const [scanCycleResult, setScanCycleResult] = useState(null);
+
   const [consumptionRuns, setConsumptionRuns] = useState([]);
   const [consumptionLoading, setConsumptionLoading] = useState(false);
   const [runNowLoading, setRunNowLoading] = useState(false);
@@ -1114,6 +1121,35 @@ function AdminPanel({ token, tabOverride }) {
       fetchPriceHistory();
     } catch (e) { setPriceError(e.message); }
     finally { setPriceUploading(false); }
+  }
+
+  async function fetchScanCycle() {
+    try {
+      const res = await fetch(`${BASE_URL}/api/v1/admin/pmconfig/scan-cycle`, { headers: hdrs });
+      const data = await res.json();
+      if (res.ok) setScanCycle(data);
+    } catch { /* silent */ }
+  }
+
+  async function uploadScanCycle() {
+    if (!scanCycleFile) { setScanCycleError('Select a file first.'); return; }
+    if (!scanCycleAnchorDate) { setScanCycleError('Pick an anchor date (treated as "Day 1").'); return; }
+    setScanCycleUploading(true); setScanCycleError(''); setScanCycleResult(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', scanCycleFile);
+      fd.append('anchor_date', scanCycleAnchorDate);
+      const res = await fetch(`${BASE_URL}/api/v1/admin/pmconfig/scan-cycle`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error?.message || 'Upload failed');
+      setScanCycleResult(data);
+      fetchScanCycle();
+    } catch (e) { setScanCycleError(e.message); }
+    finally { setScanCycleUploading(false); }
   }
 
   async function fetchFacilityWarehouses() {
@@ -1433,7 +1469,7 @@ function AdminPanel({ token, tabOverride }) {
   useEffect(() => { fetchOverview(); }, [fetchOverview]);
   useEffect(() => { if (tab === 'overview') fetchDashboard(); }, [tab, fetchDashboard]);
   useEffect(() => { if (tab === 'audit') fetchAuditLog(1); }, [tab, fetchAuditLog]);
-  useEffect(() => { if (tab === 'materials') { fetchMaterials(); fetchPriceHistory(); fetchPmStoreWarehouses(); } }, [tab]);
+  useEffect(() => { if (tab === 'materials') { fetchMaterials(); fetchPriceHistory(); fetchPmStoreWarehouses(); fetchScanCycle(); } }, [tab]);
   useEffect(() => { if (tab === 'consumption') { fetchConsumptionRuns(); fetchFacilityWarehouses(); } }, [tab, fetchConsumptionRuns]);
 
   // Poll while progress modal is open; when run reaches PENDING_REVIEW, fetch summary
@@ -2135,6 +2171,53 @@ function AdminPanel({ token, tabOverride }) {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {/* PM Config scan-cycle schedule */}
+          <div data-tour="scan-cycle-section" className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+            <h3 className="font-semibold text-slate-800">PM Config Scan Cycle</h3>
+            <p className="text-xs text-slate-500">
+              Defines each day's soft-target category for QC/PM Config scanning (shown live on the Scan tab as "scanned X/Y").
+              Upload columns: <code>Day</code> (a repeating cycle number, e.g. 1/2/3 — several categories can share a day), <code>Category</code>
+              (a real material category, or <code>No PM mapped</code> / <code>Pre-packed (no PM)</code>). The file replaces the whole cycle.
+              Anchor date = the calendar date treated as "Day 1" — the cycle repeats from there.
+            </p>
+            {scanCycle?.anchor_date && (
+              <p className="text-xs text-slate-600">
+                Current cycle: {scanCycle.days.length} row(s) across {Math.max(0, ...scanCycle.days.map((d) => Number(d.day_number)))} day(s), anchored {scanCycle.anchor_date}.
+              </p>
+            )}
+            <div className="flex gap-2 items-center flex-wrap">
+              <label className={`flex-1 flex items-center gap-2 px-3 py-2.5 border rounded-lg cursor-pointer text-sm ${scanCycleFile ? 'border-green-400 bg-green-50 text-green-700' : 'border-dashed border-slate-300 text-slate-500 hover:border-blue-400'}`}>
+                <FileSpreadsheet size={15} />
+                {scanCycleFile ? scanCycleFile.name : 'Choose CSV / Excel file'}
+                <input type="file" accept=".csv,.xlsx,.xls" className="hidden" onChange={(e) => { setScanCycleFile(e.target.files?.[0] ?? null); setScanCycleResult(null); setScanCycleError(''); }} />
+              </label>
+              <input type="date" value={scanCycleAnchorDate} onChange={(e) => setScanCycleAnchorDate(e.target.value)}
+                className="px-3 py-2.5 border border-slate-300 rounded-lg text-sm" title='Anchor date ("Day 1")' />
+              <button onClick={uploadScanCycle} disabled={scanCycleUploading || !scanCycleFile || !scanCycleAnchorDate}
+                className="px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium disabled:opacity-50 flex items-center gap-1.5">
+                {scanCycleUploading ? <RefreshCw size={14} className="animate-spin" /> : <Upload size={14} />}
+                {scanCycleUploading ? 'Uploading…' : 'Upload'}
+              </button>
+            </div>
+            <button onClick={() => downloadCSV('pm_scan_cycle_sample.csv', [
+              ['Day', 'Category'],
+              ['1', 'LDPE Bags'],
+              ['2', 'Pre-packed (no PM)'],
+              ['3', 'Net Rolls'],
+              ['3', 'Cling Wrap'],
+              ['3', 'Boxes'],
+              ['3', 'Paper'],
+              ['3', 'No PM mapped'],
+              ['3', 'Punnet'],
+            ])} className="mt-1 text-xs text-blue-600 hover:underline">↓ Download sample CSV</button>
+            {scanCycleError && <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2"><AlertTriangle size={15} className="mt-0.5 flex-shrink-0" />{scanCycleError}</div>}
+            {scanCycleResult && (
+              <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm flex items-center gap-2 font-semibold">
+                <CheckCircle2 size={16} className="text-green-600" />{scanCycleResult.days} day/category rows saved, cycle length {scanCycleResult.cycle_length}.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -3646,6 +3729,7 @@ export default function App() {
             { target: 'transit-diff-table', title: 'Transit Difference', body: 'Flags dispatches that closed (fully received or force-completed) with a mismatch between what was issued and what was actually accounted for at the destination. Red = short-received, amber = over-received. Only closed dispatches appear here — an in-progress one might still be topped up.', onEnter: () => setAdminTabForTour('transit-diff') },
             { target: 'audit-pagination', title: 'Audit Log', body: 'Every system action is recorded here with the real user who did it — GRNs, force completes, password resets, cancellations. Use Prev and Next to page through 50 records at a time.', onEnter: () => setAdminTabForTour('audit') },
             { target: 'price-section', title: 'Bulk Update PM Prices', body: 'Upload the PM cost file (PackTrack Code + Cost per UOM mentioned) to bulk-update material prices. Every changed price is recorded in the Price Change History table below it — the previous value is never lost.', onEnter: () => setAdminTabForTour('materials') },
+            { target: 'scan-cycle-section', title: 'PM Config Scan Cycle', body: 'Upload a Day/Category schedule — each day can list several categories, and the cycle repeats once it passes the last day number. QC/PM Config see today\'s categories as a live "scanned X/Y" soft target on the Scan tab — it never blocks scanning anything else.', onEnter: () => setAdminTabForTour('materials') },
             { target: 'sku-section', title: 'SKU Packaging Master', body: 'Maps each FSN (Ninjacart product code) to its packaging materials, plus an optional per-FSN consumption rate (meters deducted per packed unit, for roll materials) that overrides the material\'s default rate. The daily consumption scraper uses this mapping to deduct PM stock when units are packed at FC/CC.', onEnter: () => setAdminTabForTour('sku') },
             { target: 'sku-sample', title: 'Download SKU Sample', body: 'Download the sample to see the columns read: FSN ID (required), Weight Lot (stored as the SKU\'s name — not the SKU Name column), Source, EAN, Packing Type, Packing Material, optional secondary/tertiary columns for multi-material SKUs, and optional per-tier consumption rate columns for roll materials.' },
             { target: 'sku-upload-btn', title: 'Upload SKU Master', body: 'Upload your filled SKU master CSV here. Existing FSN rows are updated; new ones are inserted. Re-upload whenever the packaging mapping changes.' },

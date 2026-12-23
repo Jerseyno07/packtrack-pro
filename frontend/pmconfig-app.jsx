@@ -76,6 +76,8 @@ function makeApi(token) {
     listMaterials: () => req('GET', '/api/v1/materials'),
     photoUrl: (scanId) => req('GET', `/api/v1/pmconfig/scans/${scanId}/photo`),
     todayScans: (userId) => req('GET', `/api/v1/pmconfig/scans/today${userId ? `?user_id=${userId}` : ''}`),
+    ccFacilities: () => req('GET', '/api/v1/pmconfig/cc-facilities'),
+    cycleProgress: () => req('GET', '/api/v1/pmconfig/scans/today/cycle-progress'),
     validate: async (formData) => {
       const res = await fetch(`${BASE_URL}/api/v1/pmconfig/validate`, {
         method: 'POST',
@@ -85,6 +87,21 @@ function makeApi(token) {
       const data = await res.json();
       if (!res.ok) {
         const err = new Error(data?.error?.message || 'Submit failed');
+        err.code = data?.error?.code;
+        err.details = data?.error?.details;
+        throw err;
+      }
+      return data;
+    },
+    editScan: async (scanId, formData) => {
+      const res = await fetch(`${BASE_URL}/api/v1/pmconfig/scans/${scanId}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const err = new Error(data?.error?.message || 'Edit failed');
         err.code = data?.error?.code;
         err.details = data?.error?.details;
         throw err;
@@ -337,8 +354,21 @@ function ScanView({ token, user }) {
   const [photoFile, setPhotoFile] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  // CC facility picked for this session — not persisted, resets on
+  // logout/refresh (same pattern as the rest of this app). Scanning and
+  // submitting stay disabled until one is chosen, since every scan needs to
+  // carry which CC it was actually done at.
+  const [ccFacilities, setCcFacilities] = useState([]);
+  const [selectedCc, setSelectedCc] = useState('');
+  const [cycleProgress, setCycleProgress] = useState(null); // { day_number, categories }
 
   useEffect(() => { api.listMaterials().then((d) => setMaterials(Array.isArray(d.data) ? d.data : [])).catch(() => {}); }, []);
+  useEffect(() => { api.ccFacilities().then((d) => setCcFacilities(Array.isArray(d.data) ? d.data : [])).catch(() => {}); }, []);
+
+  const refreshCycleProgress = useCallback(() => {
+    api.cycleProgress().then(setCycleProgress).catch(() => {});
+  }, [token]);
+  useEffect(() => { refreshCycleProgress(); }, [refreshCycleProgress]);
 
   const doLookup = useCallback(async (ean) => {
     setLoading(true);
@@ -381,7 +411,7 @@ function ScanView({ token, user }) {
   // (confirmed live: camera feed worked fine on iOS Safari, codes just never
   // decoded there).
   useEffect(() => {
-    if (!scanning) return;
+    if (!scanning || !selectedCc) return;
     setCameraError('');
     let stream = null;
     let rafId = null;
@@ -475,7 +505,7 @@ function ScanView({ token, user }) {
       if (rafId) cancelAnimationFrame(rafId);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [scanning, doLookup]);
+  }, [scanning, doLookup, selectedCc]);
 
   function handleManualLookup(e) {
     e.preventDefault();
@@ -513,6 +543,7 @@ function ScanView({ token, user }) {
       if (result.sku) fd.append('sku_code', result.sku.sku_code);
       fd.append('ean', (result.sku ? result.sku.ean : result.ean) || '');
       fd.append('same_as_bizfin', String(sameAsBizfin));
+      fd.append('cc_facility_code', selectedCc);
       if (confirmRescan) fd.append('confirm_rescan', 'YES');
       if (!sameAsBizfin) {
         fd.append('primary_pm_code', primaryCode);
@@ -524,6 +555,7 @@ function ScanView({ token, user }) {
         if (photoFile) fd.append('photo', photoFile);
       }
       await api.validate(fd);
+      refreshCycleProgress();
       // Auto-return to the scan screen — no manual "scan next" step.
       backToScan();
     } catch (e) {
@@ -545,7 +577,38 @@ function ScanView({ token, user }) {
       <div className="px-4 pt-4 pb-10 space-y-4">
         {scanning ? (
           <>
-            <div className="bg-white rounded-xl border border-slate-200 p-4">
+            {!selectedCc ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+                <div className="text-sm font-semibold text-slate-800">Which CC are you scanning at?</div>
+                <p className="text-xs text-slate-500">Pick the CC facility first — every scan is logged against it.</p>
+                <select value={selectedCc} onChange={(e) => setSelectedCc(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <option value="">Select a CC facility…</option>
+                  {ccFacilities.map((f) => <option key={f.code} value={f.code}>{f.name} ({f.code})</option>)}
+                </select>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between bg-blue-50 border border-blue-200 rounded-xl px-3 py-2 text-xs">
+                <span className="text-blue-800 font-medium">
+                  CC: {ccFacilities.find((f) => f.code === selectedCc)?.name || selectedCc} ({selectedCc})
+                </span>
+                <button onClick={() => setSelectedCc('')} className="text-blue-600 hover:underline">Change</button>
+              </div>
+            )}
+
+            {selectedCc && cycleProgress?.categories?.length > 0 && (
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
+                <div className="text-xs font-semibold text-slate-500">Day {cycleProgress.day_number} — today's soft target</div>
+                {cycleProgress.categories.map((c) => (
+                  <div key={c.category} className="flex items-center justify-between text-sm">
+                    <span className="text-slate-700">{c.category}</span>
+                    <span className="text-slate-500 font-mono text-xs">{c.scanned_count}/{c.total_count}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className={`bg-white rounded-xl border border-slate-200 p-4 ${!selectedCc ? 'opacity-50 pointer-events-none' : ''}`}>
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-800 mb-3">
                 <Camera size={16} /> Scan QR Code
               </div>
@@ -563,13 +626,13 @@ function ScanView({ token, user }) {
               )}
             </div>
 
-            <form onSubmit={handleManualLookup} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+            <form onSubmit={handleManualLookup} className={`bg-white rounded-xl border border-slate-200 p-4 space-y-2 ${!selectedCc ? 'opacity-50 pointer-events-none' : ''}`}>
               <label className="text-xs font-medium text-slate-500 block">Or enter EAN manually</label>
               <div className="flex gap-2">
                 <input type="text" inputMode="numeric" value={manualEan} onChange={(e) => setManualEan(e.target.value)}
                   placeholder="e.g. 8904293703254"
                   className="flex-1 px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-                <button type="submit" disabled={loading || !manualEan.trim()}
+                <button type="submit" disabled={loading || !manualEan.trim() || !selectedCc}
                   className="px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium disabled:opacity-50">
                   {loading ? <RefreshCw size={14} className="animate-spin" /> : 'Look up'}
                 </button>
@@ -747,6 +810,114 @@ function ScanView({ token, user }) {
   );
 }
 
+// In-place edit of a past scan from Today's Scans — overwrites the row
+// (server sets edited_at/edited_by) rather than inserting a new one, unlike
+// the rescan-confirmation flow in ScanView.
+function EditScanModal({ token, scan, onClose, onSaved }) {
+  const api = makeApi(token);
+  const [materials, setMaterials] = useState([]);
+  const [sameAsBizfin, setSameAsBizfin] = useState(scan.same_as_bizfin);
+  // A field left as "Others" at submit time has code=NULL, other=text —
+  // reconstruct the Others selection from that rather than leaving it blank.
+  const [primaryCode, setPrimaryCode] = useState(scan.primary_pm_code || (scan.primary_pm_other ? PM_OTHER_CODE : null));
+  const [secondaryCode, setSecondaryCode] = useState(scan.secondary_pm_code || (scan.secondary_pm_other ? PM_OTHER_CODE : null));
+  const [tertiaryCode, setTertiaryCode] = useState(scan.tertiary_pm_code || (scan.tertiary_pm_other ? PM_OTHER_CODE : null));
+  const [primaryOtherText, setPrimaryOtherText] = useState(scan.primary_pm_other || '');
+  const [secondaryOtherText, setSecondaryOtherText] = useState(scan.secondary_pm_other || '');
+  const [tertiaryOtherText, setTertiaryOtherText] = useState(scan.tertiary_pm_other || '');
+  const [photoFile, setPhotoFile] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => { api.listMaterials().then((d) => setMaterials(Array.isArray(d.data) ? d.data : [])).catch(() => {}); }, []);
+
+  const canSave = sameAsBizfin || (
+    !!primaryCode
+    && (primaryCode !== PM_OTHER_CODE || !!primaryOtherText.trim())
+    && (secondaryCode !== PM_OTHER_CODE || !!secondaryOtherText.trim())
+    && (tertiaryCode !== PM_OTHER_CODE || !!tertiaryOtherText.trim())
+  );
+
+  async function handleSave() {
+    setSaving(true);
+    setError('');
+    try {
+      const fd = new FormData();
+      fd.append('same_as_bizfin', String(sameAsBizfin));
+      if (!sameAsBizfin) {
+        fd.append('primary_pm_code', primaryCode);
+        if (primaryCode === PM_OTHER_CODE) fd.append('primary_pm_other', primaryOtherText.trim());
+        if (secondaryCode) fd.append('secondary_pm_code', secondaryCode);
+        if (secondaryCode === PM_OTHER_CODE) fd.append('secondary_pm_other', secondaryOtherText.trim());
+        if (tertiaryCode) fd.append('tertiary_pm_code', tertiaryCode);
+        if (tertiaryCode === PM_OTHER_CODE) fd.append('tertiary_pm_other', tertiaryOtherText.trim());
+        if (photoFile) fd.append('photo', photoFile);
+      }
+      await api.editScan(scan.id, fd);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError(e.message || 'Save failed');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 flex-shrink-0">
+          <div className="font-semibold text-slate-900 text-sm">Edit scan — {scan.sku_code || scan.ean}</div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><X size={18} /></button>
+        </div>
+        <div className="px-5 py-4 space-y-3 overflow-y-auto flex-1 min-h-0">
+          {scan.sku_code && (
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={sameAsBizfin} onChange={(e) => setSameAsBizfin(e.target.checked)} className="w-4 h-4 accent-blue-600" />
+              <span className="text-sm text-slate-700">Same as Bizfin</span>
+            </label>
+          )}
+          {!sameAsBizfin && (
+            <>
+              <MaterialPicker label="Primary Material" required materials={materials} value={primaryCode} onChange={setPrimaryCode} />
+              {primaryCode === PM_OTHER_CODE && (
+                <input value={primaryOtherText} onChange={(e) => setPrimaryOtherText(e.target.value)} placeholder="Describe the primary material"
+                  className="w-full px-3 py-2.5 border border-amber-300 rounded-lg text-sm" />
+              )}
+              <MaterialPicker label="Secondary Material" materials={materials} value={secondaryCode} onChange={setSecondaryCode} />
+              {secondaryCode === PM_OTHER_CODE && (
+                <input value={secondaryOtherText} onChange={(e) => setSecondaryOtherText(e.target.value)} placeholder="Describe the secondary material"
+                  className="w-full px-3 py-2.5 border border-amber-300 rounded-lg text-sm" />
+              )}
+              <MaterialPicker label="Tertiary Material" materials={materials} value={tertiaryCode} onChange={setTertiaryCode} />
+              {tertiaryCode === PM_OTHER_CODE && (
+                <input value={tertiaryOtherText} onChange={(e) => setTertiaryOtherText(e.target.value)} placeholder="Describe the tertiary material"
+                  className="w-full px-3 py-2.5 border border-amber-300 rounded-lg text-sm" />
+              )}
+              <div>
+                <label className="text-xs font-medium text-slate-500 mb-1 block">Replace photo (optional)</label>
+                <input type="file" accept="image/*" onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)} className="text-sm" />
+              </div>
+            </>
+          )}
+          {error && (
+            <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2">
+              <AlertTriangle size={15} className="mt-0.5 flex-shrink-0" />{error}
+            </div>
+          )}
+        </div>
+        <div className="flex gap-3 px-5 py-4 border-t border-slate-100 flex-shrink-0">
+          <button onClick={onClose} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-sm font-medium text-slate-700">Cancel</button>
+          <button onClick={handleSave} disabled={!canSave || saving}
+            className="flex-1 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-semibold disabled:opacity-50">
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Per-user and (ADMIN) all-user view of the current ops day's scans, plus an
 // xlsx export + grouped "who scanned what" view — ADMIN and QC only. A plain
 // PM_CONFIG user never sees anyone else's scans in the first place, so this
@@ -763,6 +934,7 @@ function TodayScansView({ token, user }) {
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFrom, setExportFrom] = useState('');
   const [exportTo, setExportTo] = useState('');
+  const [editingScan, setEditingScan] = useState(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -872,6 +1044,7 @@ function TodayScansView({ token, user }) {
                   <span className="text-xs text-slate-400">{new Date(s.scanned_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
                 </div>
                 <div className="text-slate-800 mt-0.5">{s.sku_name || <span className="text-slate-400 italic">No name on file</span>}</div>
+                <div className="text-xs text-slate-400 mt-0.5">CC: {s.cc_facility_name ? `${s.cc_facility_name} (${s.cc_facility_code})` : s.cc_facility_code || '—'}</div>
                 <div className="flex items-center gap-2 mt-1">
                   {!s.sku_code ? (
                     <span className="text-xs text-amber-600">(no FSN map)</span>
@@ -879,6 +1052,12 @@ function TodayScansView({ token, user }) {
                     <span className="text-xs text-emerald-600">(confirmed)</span>
                   ) : (
                     <span className="text-xs text-amber-600">(corrected)</span>
+                  )}
+                  {!s.same_as_bizfin && s.photo_url && (
+                    <a href={s.photo_url} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline">View photo</a>
+                  )}
+                  {(isAdmin || s.scanned_by_id === user?.id) && (
+                    <button onClick={() => setEditingScan(s)} className="text-xs text-slate-500 hover:underline ml-auto">Edit</button>
                   )}
                 </div>
               </div>
@@ -920,6 +1099,10 @@ function TodayScansView({ token, user }) {
           </div>
         </div>
       </div>
+    )}
+
+    {editingScan && (
+      <EditScanModal token={token} scan={editingScan} onClose={() => setEditingScan(null)} onSaved={load} />
     )}
     </>
   );

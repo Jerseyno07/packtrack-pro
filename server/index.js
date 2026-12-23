@@ -3609,8 +3609,57 @@ const pmconfigPhotoUpload = multer({
   },
 });
 
+// Shared by /pmconfig/validate and PATCH /pmconfig/scans/:id — resolves the
+// submitted primary/secondary/tertiary fields (or snapshots sku_packaging_master
+// when same_as_bizfin) into the actual columns to write.
+async function resolvePmFields(pool, d, sku) {
+  const matRows = (await pool.query('SELECT code, name FROM materials WHERE is_active')).rows;
+  const matByName = new Map(matRows.map((r) => [r.name.toLowerCase().trim(), r.code]));
+  const matByCode = new Map(matRows.map((r) => [r.code.toLowerCase().trim(), r.code]));
+  function resolveMaterial(val) {
+    if (!val) return null;
+    const v = String(val).toLowerCase().trim();
+    return matByName.get(v) ?? matByCode.get(v) ?? null;
+  }
+
+  let primary_pm_code, secondary_pm_code, tertiary_pm_code;
+  let primary_pm_other = null, secondary_pm_other = null, tertiary_pm_other = null;
+  if (d.same_as_bizfin) {
+    // Never trust the client's copy of the mapping — snapshot the
+    // current sku_packaging_master row server-side.
+    primary_pm_code = sku.primary_pm_code;
+    secondary_pm_code = sku.secondary_pm_code;
+    tertiary_pm_code = sku.tertiary_pm_code;
+  } else {
+    if (d.primary_pm_code === PM_OTHER_SENTINEL) {
+      primary_pm_other = (d.primary_pm_other || '').trim();
+      if (!primary_pm_other) throw new ApiError(400, 'PRIMARY_OTHER_REQUIRED', 'Primary packing material description is required when "Others" is selected');
+    } else {
+      if (!d.primary_pm_code) throw new ApiError(400, 'PRIMARY_REQUIRED', 'Primary packing material is required when not "Same as Bizfin"');
+      primary_pm_code = resolveMaterial(d.primary_pm_code);
+      if (!primary_pm_code) throw new ApiError(400, 'MATERIAL_NOT_FOUND', `Primary packing material '${d.primary_pm_code}' not found`);
+    }
+    if (d.secondary_pm_code === PM_OTHER_SENTINEL) {
+      secondary_pm_other = (d.secondary_pm_other || '').trim();
+      if (!secondary_pm_other) throw new ApiError(400, 'SECONDARY_OTHER_REQUIRED', 'Secondary packing material description is required when "Others" is selected');
+    } else if (d.secondary_pm_code) {
+      secondary_pm_code = resolveMaterial(d.secondary_pm_code);
+      if (!secondary_pm_code) throw new ApiError(400, 'MATERIAL_NOT_FOUND', `Secondary packing material '${d.secondary_pm_code}' not found`);
+    }
+    if (d.tertiary_pm_code === PM_OTHER_SENTINEL) {
+      tertiary_pm_other = (d.tertiary_pm_other || '').trim();
+      if (!tertiary_pm_other) throw new ApiError(400, 'TERTIARY_OTHER_REQUIRED', 'Tertiary packing material description is required when "Others" is selected');
+    } else if (d.tertiary_pm_code) {
+      tertiary_pm_code = resolveMaterial(d.tertiary_pm_code);
+      if (!tertiary_pm_code) throw new ApiError(400, 'MATERIAL_NOT_FOUND', `Tertiary packing material '${d.tertiary_pm_code}' not found`);
+    }
+  }
+  return { primary_pm_code, secondary_pm_code, tertiary_pm_code, primary_pm_other, secondary_pm_other, tertiary_pm_other };
+}
+
 app.post('/api/v1/pmconfig/validate', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), pmconfigPhotoUpload.single('photo'),
   asyncHandler(async (req, res) => {
+    const { CC_FACILITY_CODES } = require('./config/pmStoreFacilities');
     const schema = z.object({
       // sku_code is absent when the EAN scanned had no FSN mapping at all —
       // ean is required in that case, it's the only identifying data.
@@ -3629,10 +3678,16 @@ app.post('/api/v1/pmconfig/validate', authenticate, requireRole('PM_CONFIG', 'QC
       // Present + exactly "YES" when the same user is knowingly re-submitting
       // a SKU/EAN they already scanned earlier in today's ops day.
       confirm_rescan: z.string().optional(),
+      // Which CC facility this scan was physically done at — required, per
+      // direct instruction, so every scan carries facility context.
+      cc_facility_code: z.string(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid validate payload', parsed.error.issues);
     const d = parsed.data;
+    if (!CC_FACILITY_CODES.includes(d.cc_facility_code)) {
+      throw new ApiError(400, 'INVALID_CC_FACILITY', `'${d.cc_facility_code}' is not a known CC facility code`);
+    }
 
     let sku = null;
     if (d.sku_code) {
@@ -3666,47 +3721,7 @@ app.post('/api/v1/pmconfig/validate', authenticate, requireRole('PM_CONFIG', 'QC
       }
     }
 
-    const matRows = (await pool.query('SELECT code, name FROM materials WHERE is_active')).rows;
-    const matByName = new Map(matRows.map((r) => [r.name.toLowerCase().trim(), r.code]));
-    const matByCode = new Map(matRows.map((r) => [r.code.toLowerCase().trim(), r.code]));
-    function resolveMaterial(val) {
-      if (!val) return null;
-      const v = String(val).toLowerCase().trim();
-      return matByName.get(v) ?? matByCode.get(v) ?? null;
-    }
-
-    let primary_pm_code, secondary_pm_code, tertiary_pm_code;
-    let primary_pm_other = null, secondary_pm_other = null, tertiary_pm_other = null;
-    if (d.same_as_bizfin) {
-      // Never trust the client's copy of the mapping — snapshot the
-      // current sku_packaging_master row server-side.
-      primary_pm_code = sku.primary_pm_code;
-      secondary_pm_code = sku.secondary_pm_code;
-      tertiary_pm_code = sku.tertiary_pm_code;
-    } else {
-      if (d.primary_pm_code === PM_OTHER_SENTINEL) {
-        primary_pm_other = (d.primary_pm_other || '').trim();
-        if (!primary_pm_other) throw new ApiError(400, 'PRIMARY_OTHER_REQUIRED', 'Primary packing material description is required when "Others" is selected');
-      } else {
-        if (!d.primary_pm_code) throw new ApiError(400, 'PRIMARY_REQUIRED', 'Primary packing material is required when not "Same as Bizfin"');
-        primary_pm_code = resolveMaterial(d.primary_pm_code);
-        if (!primary_pm_code) throw new ApiError(400, 'MATERIAL_NOT_FOUND', `Primary packing material '${d.primary_pm_code}' not found`);
-      }
-      if (d.secondary_pm_code === PM_OTHER_SENTINEL) {
-        secondary_pm_other = (d.secondary_pm_other || '').trim();
-        if (!secondary_pm_other) throw new ApiError(400, 'SECONDARY_OTHER_REQUIRED', 'Secondary packing material description is required when "Others" is selected');
-      } else if (d.secondary_pm_code) {
-        secondary_pm_code = resolveMaterial(d.secondary_pm_code);
-        if (!secondary_pm_code) throw new ApiError(400, 'MATERIAL_NOT_FOUND', `Secondary packing material '${d.secondary_pm_code}' not found`);
-      }
-      if (d.tertiary_pm_code === PM_OTHER_SENTINEL) {
-        tertiary_pm_other = (d.tertiary_pm_other || '').trim();
-        if (!tertiary_pm_other) throw new ApiError(400, 'TERTIARY_OTHER_REQUIRED', 'Tertiary packing material description is required when "Others" is selected');
-      } else if (d.tertiary_pm_code) {
-        tertiary_pm_code = resolveMaterial(d.tertiary_pm_code);
-        if (!tertiary_pm_code) throw new ApiError(400, 'MATERIAL_NOT_FOUND', `Tertiary packing material '${d.tertiary_pm_code}' not found`);
-      }
-    }
+    const { primary_pm_code, secondary_pm_code, tertiary_pm_code, primary_pm_other, secondary_pm_other, tertiary_pm_other } = await resolvePmFields(pool, d, sku);
 
     let photo_path = null;
     let photo_url = null;
@@ -3717,11 +3732,11 @@ app.post('/api/v1/pmconfig/validate', authenticate, requireRole('PM_CONFIG', 'QC
 
     const ean = d.ean || sku?.ean || null;
     const ins = await pool.query(
-      `INSERT INTO sku_validation_scans (sku_code, ean, same_as_bizfin, primary_pm_code, secondary_pm_code, tertiary_pm_code, primary_pm_other, secondary_pm_other, tertiary_pm_other, photo_path, photo_url, scanned_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-      [d.sku_code || null, ean, d.same_as_bizfin, primary_pm_code || null, secondary_pm_code || null, tertiary_pm_code || null, primary_pm_other, secondary_pm_other, tertiary_pm_other, photo_path, photo_url, req.user.id]
+      `INSERT INTO sku_validation_scans (sku_code, ean, same_as_bizfin, primary_pm_code, secondary_pm_code, tertiary_pm_code, primary_pm_other, secondary_pm_other, tertiary_pm_other, photo_path, photo_url, scanned_by, cc_facility_code)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+      [d.sku_code || null, ean, d.same_as_bizfin, primary_pm_code || null, secondary_pm_code || null, tertiary_pm_code || null, primary_pm_other, secondary_pm_other, tertiary_pm_other, photo_path, photo_url, req.user.id, d.cc_facility_code]
     );
-    await writeAudit(pool, { userId: req.user.id, action: 'SKU_VALIDATION_SCAN', entityTable: 'sku_validation_scans', entityId: ins.rows[0].id, detail: { sku_code: d.sku_code || null, ean, same_as_bizfin: d.same_as_bizfin } });
+    await writeAudit(pool, { userId: req.user.id, action: 'SKU_VALIDATION_SCAN', entityTable: 'sku_validation_scans', entityId: ins.rows[0].id, detail: { sku_code: d.sku_code || null, ean, same_as_bizfin: d.same_as_bizfin, cc_facility_code: d.cc_facility_code } });
 
     const history = sku
       ? await pool.query(pmconfigScanHistorySql, [d.sku_code])
@@ -3743,6 +3758,74 @@ app.get('/api/v1/pmconfig/scans/:id/photo', authenticate, requireRole('PM_CONFIG
   const url = await presignR2(key, `scan-${req.params.id}${path.extname(key)}`);
   res.json({ url });
 }));
+
+app.get('/api/v1/pmconfig/cc-facilities', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), asyncHandler(async (req, res) => {
+  const { CC_FACILITY_CODES } = require('./config/pmStoreFacilities');
+  const r = await pool.query('SELECT code, name, city FROM warehouses WHERE code = ANY($1) ORDER BY name', [CC_FACILITY_CODES]);
+  res.json({ data: r.rows });
+}));
+
+// Edit an existing scan in place — overwrites the row (no new audit row,
+// unlike the rescan flow) per direct instruction, so a mis-entered scan can
+// be corrected without inflating the day's scan count. PM_CONFIG/QC may
+// only edit their own scans, and only within the ops day they're still in
+// (same window the duplicate-scan guard uses); ADMIN can edit any scan.
+app.patch('/api/v1/pmconfig/scans/:id', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), pmconfigPhotoUpload.single('photo'),
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      same_as_bizfin: z.enum(['true', 'false']).transform((v) => v === 'true'),
+      primary_pm_code: z.string().optional(),
+      secondary_pm_code: z.string().optional(),
+      tertiary_pm_code: z.string().optional(),
+      primary_pm_other: z.string().optional(),
+      secondary_pm_other: z.string().optional(),
+      tertiary_pm_other: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid edit payload', parsed.error.issues);
+    const d = parsed.data;
+
+    const existingRes = await pool.query('SELECT * FROM sku_validation_scans WHERE id = $1', [req.params.id]);
+    if (!existingRes.rows.length) throw new ApiError(404, 'NOT_FOUND', `Scan ${req.params.id} not found`);
+    const existing = existingRes.rows[0];
+    if (req.user.role !== 'ADMIN') {
+      if (existing.scanned_by !== req.user.id) throw new ApiError(403, 'FORBIDDEN', 'You can only edit your own scans');
+      const opsWindow = currentOpsDayWindow();
+      if (!opsWindow || new Date(existing.scanned_at) < opsWindow.start || new Date(existing.scanned_at) >= opsWindow.end) {
+        throw new ApiError(409, 'OPS_DAY_CLOSED', "This scan is outside today's batching day and can no longer be edited");
+      }
+    }
+
+    let sku = null;
+    if (existing.sku_code) {
+      const skuRes = await pool.query('SELECT * FROM sku_packaging_master WHERE sku_code = $1', [existing.sku_code]);
+      sku = skuRes.rows[0] || null;
+    } else {
+      // Unmapped EAN — same as validate's branch, nothing to compare against.
+      d.same_as_bizfin = false;
+    }
+
+    const { primary_pm_code, secondary_pm_code, tertiary_pm_code, primary_pm_other, secondary_pm_other, tertiary_pm_other } = await resolvePmFields(pool, d, sku);
+
+    let photo_path = existing.photo_path;
+    let photo_url = existing.photo_url;
+    if (req.file) {
+      photo_path = `pmconfig-scans/${existing.sku_code || 'unmapped'}-${Date.now()}${path.extname(req.file.originalname)}`;
+      photo_url = await uploadPmconfigPhoto(photo_path, req.file.buffer, req.file.mimetype);
+    }
+
+    await pool.query(
+      `UPDATE sku_validation_scans SET same_as_bizfin=$1, primary_pm_code=$2, secondary_pm_code=$3, tertiary_pm_code=$4,
+              primary_pm_other=$5, secondary_pm_other=$6, tertiary_pm_other=$7, photo_path=$8, photo_url=$9,
+              edited_at=now(), edited_by=$10
+       WHERE id=$11`,
+      [d.same_as_bizfin, primary_pm_code || null, secondary_pm_code || null, tertiary_pm_code || null,
+       primary_pm_other, secondary_pm_other, tertiary_pm_other, photo_path, photo_url, req.user.id, req.params.id]
+    );
+    await writeAudit(pool, { userId: req.user.id, action: 'SKU_VALIDATION_SCAN_EDITED', entityTable: 'sku_validation_scans', entityId: Number(req.params.id), detail: { same_as_bizfin: d.same_as_bizfin } });
+    res.json({ id: Number(req.params.id) });
+  })
+);
 
 // Ops-day window for the "What's been scanned today" tab — unlike
 // currentOpsDayWindow() (which returns null in the 6am-2pm gap to skip the
@@ -3777,7 +3860,8 @@ async function fetchTodayScans(client, { window, scannedBy, roleFilter }) {
             s.sku_name, s.packing_type,
             s.primary_pm_code AS existing_primary_pm_code, emp.name AS existing_primary_pm_name,
             s.secondary_pm_code AS existing_secondary_pm_code, ems.name AS existing_secondary_pm_name,
-            s.tertiary_pm_code AS existing_tertiary_pm_code, emt.name AS existing_tertiary_pm_name
+            s.tertiary_pm_code AS existing_tertiary_pm_code, emt.name AS existing_tertiary_pm_name,
+            v.cc_facility_code, cc.name AS cc_facility_name, v.photo_url
      FROM sku_validation_scans v
      JOIN users u ON u.id = v.scanned_by
      LEFT JOIN sku_packaging_master s ON s.sku_code = v.sku_code
@@ -3787,6 +3871,7 @@ async function fetchTodayScans(client, { window, scannedBy, roleFilter }) {
      LEFT JOIN materials emp ON emp.code = s.primary_pm_code
      LEFT JOIN materials ems ON ems.code = s.secondary_pm_code
      LEFT JOIN materials emt ON emt.code = s.tertiary_pm_code
+     LEFT JOIN warehouses cc ON cc.code = v.cc_facility_code
      WHERE v.scanned_at >= $1 AND v.scanned_at < $2
        AND ($3::bigint IS NULL OR v.scanned_by = $3)
        AND ($4::text IS NULL OR u.role::text = $4)
@@ -3842,6 +3927,8 @@ app.get('/api/v1/pmconfig/scans/today/export.xlsx', authenticate, requireRole('A
     'Scanned By': r.scanned_by_name,
     'Email': r.scanned_by_email,
     'Scanned At (IST)': toIst(r.scanned_at),
+    'CC Code': r.cc_facility_code || '',
+    'CC Name': r.cc_facility_name || '',
     'SKU Code': r.sku_code || '',
     'SKU Name': r.sku_name || '',
     'EAN': r.ean || '',
@@ -3859,6 +3946,10 @@ app.get('/api/v1/pmconfig/scans/today/export.xlsx', authenticate, requireRole('A
     'Existing Primary Material (System)': r.existing_primary_pm_name || '',
     'Existing Secondary Material (System)': r.existing_secondary_pm_name || '',
     'Existing Tertiary Material (System)': r.existing_tertiary_pm_name || '',
+    // Only populated on a correction (mismatch) — a confirmation never has
+    // anything to show a photo of, matching the blank-on-confirmation
+    // convention the other submitted-value columns above already use.
+    'Photo Link': r.same_as_bizfin ? '' : (r.photo_url || ''),
   }));
 
   const wb = XLSX.utils.book_new();
@@ -3872,6 +3963,112 @@ app.get('/api/v1/pmconfig/scans/today/export.xlsx', authenticate, requireRole('A
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
   res.send(buf);
+}));
+
+// Today's soft-target progress, from the admin-defined repeating scan cycle
+// (see POST /admin/pmconfig/scan-cycle below) — day_number wraps back to 1
+// once past the highest day_number on file. Target/scanned counts are
+// always computed live, never hardcoded.
+app.get('/api/v1/pmconfig/scans/today/cycle-progress', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), asyncHandler(async (req, res) => {
+  const configRes = await pool.query('SELECT anchor_date::text AS anchor_date FROM pmconfig_scan_cycle_config LIMIT 1');
+  const cycleRes = await pool.query('SELECT MAX(day_number) AS max_day FROM pmconfig_scan_cycle_days');
+  const anchorDate = configRes.rows[0]?.anchor_date;
+  const cycleLength = Number(cycleRes.rows[0]?.max_day) || 0;
+  if (!anchorDate || !cycleLength) return res.json({ day_number: null, categories: [] });
+
+  const todayIstDate = new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
+  const daysSinceAnchor = Math.floor((new Date(`${todayIstDate}T00:00:00Z`) - new Date(`${anchorDate}T00:00:00Z`)) / 86400000);
+  const dayNumber = (((daysSinceAnchor % cycleLength) + cycleLength) % cycleLength) + 1;
+
+  const catRes = await pool.query('SELECT category FROM pmconfig_scan_cycle_days WHERE day_number = $1 ORDER BY category', [dayNumber]);
+  const window = opsDayWindowForDisplay();
+
+  const categories = [];
+  for (const { category } of catRes.rows) {
+    let totalCount, scannedCount;
+    if (category === 'No PM mapped') {
+      totalCount = (await pool.query(`SELECT COUNT(*) FROM sku_packaging_master WHERE primary_pm_code IS NULL`)).rows[0].count;
+      scannedCount = (await pool.query(
+        `SELECT COUNT(DISTINCT COALESCE(v.sku_code, v.ean)) AS count FROM sku_validation_scans v
+         LEFT JOIN sku_packaging_master s ON s.sku_code = v.sku_code
+         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND (v.sku_code IS NULL OR s.primary_pm_code IS NULL)`,
+        [window.start, window.end]
+      )).rows[0].count;
+    } else if (category === 'Pre-packed (no PM)') {
+      totalCount = (await pool.query(`SELECT COUNT(*) FROM sku_packaging_master WHERE packing_type LIKE 'Pre-Packed%'`)).rows[0].count;
+      scannedCount = (await pool.query(
+        `SELECT COUNT(DISTINCT v.sku_code) AS count FROM sku_validation_scans v
+         JOIN sku_packaging_master s ON s.sku_code = v.sku_code
+         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND s.packing_type LIKE 'Pre-Packed%'`,
+        [window.start, window.end]
+      )).rows[0].count;
+    } else {
+      totalCount = (await pool.query(
+        `SELECT COUNT(*) FROM sku_packaging_master s JOIN materials m ON m.code = s.primary_pm_code WHERE m.category = $1`,
+        [category]
+      )).rows[0].count;
+      scannedCount = (await pool.query(
+        `SELECT COUNT(DISTINCT v.sku_code) AS count FROM sku_validation_scans v
+         JOIN sku_packaging_master s ON s.sku_code = v.sku_code
+         JOIN materials m ON m.code = s.primary_pm_code
+         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND m.category = $3`,
+        [window.start, window.end, category]
+      )).rows[0].count;
+    }
+    categories.push({ category, scanned_count: Number(scannedCount), total_count: Number(totalCount) });
+  }
+  res.json({ day_number: dayNumber, categories });
+}));
+
+// Admin management of the repeating scan cycle — CSV with Day/Category
+// columns replaces the whole cycle (delete+insert) and sets the anchor
+// date ("Day 1" of the cycle) in one request.
+app.post('/api/v1/admin/pmconfig/scan-cycle', authenticate, requireRole('ADMIN'), upload.single('file'),
+  asyncHandler(async (req, res) => {
+    if (!req.file) throw new ApiError(400, 'FILE_REQUIRED', 'No file uploaded under field "file"');
+    const anchorDate = req.body.anchor_date;
+    if (!anchorDate) throw new ApiError(400, 'ANCHOR_DATE_REQUIRED', 'anchor_date is required');
+    const rawRows = parseUploadedFile(req.file);
+    if (!rawRows.length) throw new ApiError(400, 'EMPTY_FILE', 'File contains no data rows');
+
+    const days = [];
+    for (const row of rawRows) {
+      const dayNumber = Number(row['day'] ?? row['scan_day']);
+      const category = String(row['category'] ?? '').trim();
+      if (!Number.isInteger(dayNumber) || dayNumber < 1 || !category) continue;
+      days.push([dayNumber, category]);
+    }
+    if (!days.length) throw new ApiError(400, 'NO_VALID_ROWS', 'No valid Day/Category rows found');
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM pmconfig_scan_cycle_days');
+      for (const [dayNumber, category] of days) {
+        await client.query('INSERT INTO pmconfig_scan_cycle_days (day_number, category) VALUES ($1,$2) ON CONFLICT DO NOTHING', [dayNumber, category]);
+      }
+      await client.query(
+        `INSERT INTO pmconfig_scan_cycle_config (id, anchor_date) VALUES (true, $1)
+         ON CONFLICT (id) DO UPDATE SET anchor_date = $1, updated_at = now()`,
+        [anchorDate]
+      );
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+
+    await writeAudit(pool, { userId: req.user.id, action: 'PMCONFIG_SCAN_CYCLE_UPLOADED', entityTable: 'pmconfig_scan_cycle_days', entityId: 0, detail: { days: days.length, anchor_date: anchorDate, source_file: req.file.originalname } });
+    res.status(201).json({ days: days.length, cycle_length: Math.max(...days.map((d) => d[0])) });
+  })
+);
+
+app.get('/api/v1/admin/pmconfig/scan-cycle', authenticate, requireRole('ADMIN'), asyncHandler(async (req, res) => {
+  const daysRes = await pool.query('SELECT day_number, category FROM pmconfig_scan_cycle_days ORDER BY day_number, category');
+  const configRes = await pool.query('SELECT anchor_date::text AS anchor_date FROM pmconfig_scan_cycle_config LIMIT 1');
+  res.json({ days: daysRes.rows, anchor_date: configRes.rows[0]?.anchor_date || null });
 }));
 
 // ═══════════════════════════════════════════════════════════════════════════
