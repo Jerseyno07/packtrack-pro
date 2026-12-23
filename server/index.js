@@ -4027,6 +4027,54 @@ app.get('/api/v1/pmconfig/scans/today/cycle-progress', authenticate, requireRole
   res.json({ day_number: dayNumber, categories });
 }));
 
+// FSN-level detail behind a cycle-progress category — every CC-relevant
+// FSN in that category/pseudo-category, scanned ones (today) first with
+// who/when, unscanned ones after. Same category rules and CC-source filter
+// as cycle-progress above, kept in sync by hand since it's a short,
+// one-off list per category rather than shared SQL.
+app.get('/api/v1/pmconfig/scans/today/cycle-progress/fsns', authenticate, requireRole('PM_CONFIG', 'QC', 'ADMIN'), asyncHandler(async (req, res) => {
+  const { category } = req.query;
+  if (!category) throw new ApiError(400, 'CATEGORY_REQUIRED', 'category query param is required');
+  const window = opsDayWindowForDisplay();
+  const ccSourceFilter = `s.source ILIKE '%CC%'`;
+
+  let fsnWhere;
+  let fsnParams;
+  if (category === 'No PM mapped') {
+    fsnWhere = `s.primary_pm_code IS NULL AND ${ccSourceFilter}`;
+    fsnParams = [];
+  } else if (category === 'Pre-packed (no PM)') {
+    fsnWhere = `s.packing_type LIKE 'Pre-Packed%' AND ${ccSourceFilter}`;
+    fsnParams = [];
+  } else {
+    fsnWhere = `m.category = $1 AND ${ccSourceFilter}`;
+    fsnParams = [category];
+  }
+  const joinMaterials = category === 'No PM mapped' || category === 'Pre-packed (no PM)' ? '' : 'JOIN materials m ON m.code = s.primary_pm_code';
+
+  const fsnRes = await pool.query(
+    `SELECT s.sku_code, s.sku_name FROM sku_packaging_master s ${joinMaterials} WHERE ${fsnWhere} ORDER BY s.sku_name`,
+    fsnParams
+  );
+
+  const scannedRes = await pool.query(
+    `SELECT v.sku_code, v.scanned_at, u.name AS scanned_by_name
+       FROM sku_validation_scans v JOIN users u ON u.id = v.scanned_by
+      WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND v.sku_code = ANY($3)`,
+    [window.start, window.end, fsnRes.rows.map((r) => r.sku_code)]
+  );
+  const scannedBySkuCode = new Map(scannedRes.rows.map((r) => [r.sku_code, r]));
+
+  const fsns = fsnRes.rows.map((r) => {
+    const scan = scannedBySkuCode.get(r.sku_code);
+    return { sku_code: r.sku_code, sku_name: r.sku_name, scanned: !!scan, scanned_at: scan?.scanned_at || null, scanned_by_name: scan?.scanned_by_name || null };
+  });
+  // Scanned first (so progress is visible at a glance), each group alphabetical.
+  fsns.sort((a, b) => (a.scanned === b.scanned ? a.sku_name.localeCompare(b.sku_name) : a.scanned ? -1 : 1));
+
+  res.json({ category, fsns });
+}));
+
 // Admin management of the repeating scan cycle — CSV with Day/Category
 // columns replaces the whole cycle (delete+insert) and sets the anchor
 // date ("Day 1" of the cycle) in one request.

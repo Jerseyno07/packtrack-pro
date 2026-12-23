@@ -78,6 +78,7 @@ function makeApi(token) {
     todayScans: (userId) => req('GET', `/api/v1/pmconfig/scans/today${userId ? `?user_id=${userId}` : ''}`),
     ccFacilities: () => req('GET', '/api/v1/pmconfig/cc-facilities'),
     cycleProgress: () => req('GET', '/api/v1/pmconfig/scans/today/cycle-progress'),
+    cycleProgressFsns: (category) => req('GET', `/api/v1/pmconfig/scans/today/cycle-progress/fsns?category=${encodeURIComponent(category)}`),
     validate: async (formData) => {
       const res = await fetch(`${BASE_URL}/api/v1/pmconfig/validate`, {
         method: 'POST',
@@ -331,6 +332,62 @@ function MaterialPicker({ label, required, materials, value, onChange }) {
   );
 }
 
+// FSN-level detail behind a soft-target category row — scanned FSNs (green
+// tick, who/when) on top, unscanned ones (empty circle) below.
+function CategoryFsnModal({ token, category, onClose }) {
+  const api = makeApi(token);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [fsns, setFsns] = useState([]);
+
+  useEffect(() => {
+    api.cycleProgressFsns(category)
+      .then((d) => setFsns(d.fsns || []))
+      .catch((e) => setError(e.message || 'Failed to load'))
+      .finally(() => setLoading(false));
+  }, [category]);
+
+  return (
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 flex-shrink-0">
+          <div className="font-semibold text-slate-900 text-sm">{category}</div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><X size={18} /></button>
+        </div>
+        <div className="px-5 py-3 overflow-y-auto flex-1 min-h-0">
+          {loading && <p className="text-sm text-slate-400 text-center py-6">Loading…</p>}
+          {error && (
+            <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2">
+              <AlertTriangle size={15} className="mt-0.5 flex-shrink-0" />{error}
+            </div>
+          )}
+          {!loading && !error && fsns.length === 0 && <p className="text-sm text-slate-400 text-center py-6">No FSNs found for this category.</p>}
+          <div className="divide-y divide-slate-100">
+            {fsns.map((f) => (
+              <div key={f.sku_code} className="py-2 flex items-start gap-2">
+                {f.scanned ? (
+                  <CheckCircle2 size={16} className="text-emerald-500 flex-shrink-0 mt-0.5" />
+                ) : (
+                  <span className="w-4 h-4 rounded-full border-2 border-slate-300 flex-shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <div className={`text-sm ${f.scanned ? 'text-slate-800' : 'text-slate-500'}`}>{f.sku_name || f.sku_code}</div>
+                  <div className="text-xs text-slate-400 font-mono">{f.sku_code}</div>
+                  {f.scanned && (
+                    <div className="text-xs text-emerald-600">
+                      {f.scanned_by_name} · {new Date(f.scanned_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ScanView({ token, user }) {
   const api = makeApi(token);
   const isQC = user?.role === 'QC';
@@ -361,6 +418,7 @@ function ScanView({ token, user }) {
   const [ccFacilities, setCcFacilities] = useState([]);
   const [selectedCc, setSelectedCc] = useState('');
   const [cycleProgress, setCycleProgress] = useState(null); // { day_number, categories }
+  const [fsnCategory, setFsnCategory] = useState(null); // category name whose FSN list modal is open, or null
 
   useEffect(() => { api.listMaterials().then((d) => setMaterials(Array.isArray(d.data) ? d.data : [])).catch(() => {}); }, []);
   useEffect(() => { api.ccFacilities().then((d) => setCcFacilities(Array.isArray(d.data) ? d.data : [])).catch(() => {}); }, []);
@@ -600,13 +658,15 @@ function ScanView({ token, user }) {
               <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
                 <div className="text-xs font-semibold text-slate-500">Day {cycleProgress.day_number} — today's soft target</div>
                 {cycleProgress.categories.map((c) => (
-                  <div key={c.category} className="flex items-center justify-between text-sm">
+                  <button key={c.category} onClick={() => setFsnCategory(c.category)}
+                    className="w-full flex items-center justify-between text-sm py-1 hover:bg-slate-50 rounded px-1 -mx-1">
                     <span className="text-slate-700">{c.category}</span>
                     <span className="text-slate-500 font-mono text-xs">{c.scanned_count}/{c.total_count}</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
+            {fsnCategory && <CategoryFsnModal token={token} category={fsnCategory} onClose={() => setFsnCategory(null)} />}
 
             <div className={`bg-white rounded-xl border border-slate-200 p-4 ${!selectedCc ? 'opacity-50 pointer-events-none' : ''}`}>
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-800 mb-3">
