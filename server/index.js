@@ -3986,32 +3986,39 @@ app.get('/api/v1/pmconfig/scans/today/cycle-progress', authenticate, requireRole
   const categories = [];
   for (const { category } of catRes.rows) {
     let totalCount, scannedCount;
+    // Scoped to CC-relevant FSNs only — sku_packaging_master.source carries
+    // 'CC', 'FC', 'FC n CC', or a specific CC's name (e.g. 'Brigade CC',
+    // 'Huskur CC'); 'FC'-only and NULL-source rows are excluded, since
+    // someone scanning at a CC facility would never physically see them
+    // there. Per direct instruction, after the first version of this
+    // endpoint didn't account for CC/FC at all.
+    const ccSourceFilter = `s.source ILIKE '%CC%'`;
     if (category === 'No PM mapped') {
-      totalCount = (await pool.query(`SELECT COUNT(*) FROM sku_packaging_master WHERE primary_pm_code IS NULL`)).rows[0].count;
+      totalCount = (await pool.query(`SELECT COUNT(*) FROM sku_packaging_master s WHERE s.primary_pm_code IS NULL AND ${ccSourceFilter}`)).rows[0].count;
       scannedCount = (await pool.query(
         `SELECT COUNT(DISTINCT COALESCE(v.sku_code, v.ean)) AS count FROM sku_validation_scans v
          LEFT JOIN sku_packaging_master s ON s.sku_code = v.sku_code
-         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND (v.sku_code IS NULL OR s.primary_pm_code IS NULL)`,
+         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND v.sku_code IS NOT NULL AND s.primary_pm_code IS NULL AND ${ccSourceFilter}`,
         [window.start, window.end]
       )).rows[0].count;
     } else if (category === 'Pre-packed (no PM)') {
-      totalCount = (await pool.query(`SELECT COUNT(*) FROM sku_packaging_master WHERE packing_type LIKE 'Pre-Packed%'`)).rows[0].count;
+      totalCount = (await pool.query(`SELECT COUNT(*) FROM sku_packaging_master s WHERE s.packing_type LIKE 'Pre-Packed%' AND ${ccSourceFilter}`)).rows[0].count;
       scannedCount = (await pool.query(
         `SELECT COUNT(DISTINCT v.sku_code) AS count FROM sku_validation_scans v
          JOIN sku_packaging_master s ON s.sku_code = v.sku_code
-         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND s.packing_type LIKE 'Pre-Packed%'`,
+         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND s.packing_type LIKE 'Pre-Packed%' AND ${ccSourceFilter}`,
         [window.start, window.end]
       )).rows[0].count;
     } else {
       totalCount = (await pool.query(
-        `SELECT COUNT(*) FROM sku_packaging_master s JOIN materials m ON m.code = s.primary_pm_code WHERE m.category = $1`,
+        `SELECT COUNT(*) FROM sku_packaging_master s JOIN materials m ON m.code = s.primary_pm_code WHERE m.category = $1 AND ${ccSourceFilter}`,
         [category]
       )).rows[0].count;
       scannedCount = (await pool.query(
         `SELECT COUNT(DISTINCT v.sku_code) AS count FROM sku_validation_scans v
          JOIN sku_packaging_master s ON s.sku_code = v.sku_code
          JOIN materials m ON m.code = s.primary_pm_code
-         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND m.category = $3`,
+         WHERE v.scanned_at >= $1 AND v.scanned_at < $2 AND m.category = $3 AND ${ccSourceFilter}`,
         [window.start, window.end, category]
       )).rows[0].count;
     }
